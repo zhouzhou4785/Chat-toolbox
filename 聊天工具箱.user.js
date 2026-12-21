@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.3.1
+// @version      1.3.2
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
@@ -14,7 +14,7 @@ import { createPostEditModule } from './post-edit.js';
 (function () {
     'use strict';
 
-    const VERSION = '1.3.1';
+    const VERSION = '1.3.2';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
@@ -918,11 +918,34 @@ import { createPostEditModule } from './post-edit.js';
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
-                <div class="ctb-extension-settings-grid">
-                    <div class="ctb-extension-settings-title">功能开关</div>
-                    ${MODULES.map((module) => `<label><input type="checkbox" data-ctb-module="${module.key}"> <span>${module.label}</span></label>`).join('')}
+                <div class="ctb-settings">
+                    <div class="ctb-settings-head">
+                        <strong>功能开关</strong>
+                        <button type="button" aria-live="polite">检查更新</button>
+                    </div>
+                    <div class="ctb-settings-grid">
+                        ${MODULES.map(({ key, label }) => `<label><input type="checkbox" data-ctb-module="${key}"><span>${label}</span></label>`).join('')}
+                    </div>
                 </div>
             </div>`;
+        const button = panel.querySelector('.ctb-settings-head button');
+        let available;
+        button.addEventListener('click', async () => {
+            if (button.disabled) return;
+            button.disabled = true;
+            button.textContent = available ? '更新中…' : '检查中…';
+            try {
+                const { checkOrUpdate } = await import('./extension-update.js');
+                const result = await checkOrUpdate(available, postEdit.stProxyJson);
+                available = result.target;
+                button.textContent = result.label;
+                button.classList.toggle('ctb-update-ready', Boolean(available));
+                if (result.updated) return;
+            } catch {
+                button.textContent = available ? '更新失败，重试' : '检查失败，重试';
+            }
+            button.disabled = false;
+        });
         panel.addEventListener('change', (event) => {
             const input = event.target.closest('[data-ctb-module]');
             if (!input) return;
