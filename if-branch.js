@@ -10,7 +10,7 @@ export function createIfBranchModule(deps) {
         getChat,
         currentCharacterCard,
         currentChatName,
-        messageId,
+        chatKey,
         messageText,
         messageName,
         isUserMessage,
@@ -35,6 +35,8 @@ export function createIfBranchModule(deps) {
     let ifBranchReader = null;
     let ifBranchEventBindings = [];
     let ifBranchStarting = false;
+    let ifBranchFinishing = false;
+    let refreshTimer;
 
     function ifPrompts() {
         return Array.isArray(getSettings().ifBranch?.prompts) ? getSettings().ifBranch.prompts : [];
@@ -54,7 +56,7 @@ export function createIfBranchModule(deps) {
     
     function ifBranchCharacterName() {
         const card = currentCharacterCard();
-        return String(card?.name || host.SillyTavern?.name2 || '角色');
+        return String(card?.name || getContext().name2 || '角色');
     }
     
     function ifBranchMessageRole(message) {
@@ -85,15 +87,12 @@ export function createIfBranchModule(deps) {
     
     function ifBranchStartIndex(branch, chat = getChat()) {
         if (!branch) return -1;
-        const exact = chat.findIndex((message) => message?.extra?.[IF_BRANCH_MESSAGE_KEY] === branch.id
-            && message?.extra?.chat_toolbox_if_branch_start === true);
-        if (exact >= 0) return exact;
-        const tagged = chat.findIndex((message) => message?.extra?.[IF_BRANCH_MESSAGE_KEY] === branch.id);
-        if (tagged >= 0) return tagged;
-        const stored = Number(branch.startIndex);
-        return Number.isInteger(stored) && stored >= 0 && stored <= chat.length ? stored : -1;
+        const isStart = message => message?.extra?.[IF_BRANCH_MESSAGE_KEY] === branch.id
+            && message.extra.chat_toolbox_if_branch_start === true;
+        if (ifBranchStarting || isStart(chat[branch.startIndex])) return branch.startIndex;
+        return chat.findIndex(isStart);
     }
-    
+
     function currentIfBranchSnapshot() {
         const branch = ifBranchMetadata();
         if (!branch) return null;
@@ -110,24 +109,11 @@ export function createIfBranchModule(deps) {
     }
     
     function isHostGenerationBusy() {
-        const stop = doc.querySelector('#mes_stop,.mes_stop');
-        if (!stop) return false;
-        try {
-            const style = host.getComputedStyle(stop);
-            return !stop.hidden && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || 1) !== 0 && stop.getClientRects().length > 0;
-        } catch (_) {
-            return !stop.hidden;
-        }
+        return getContext().isGenerating();
     }
-    
+
     function branchWait(milliseconds) {
         return new Promise((resolve) => host.setTimeout(resolve, milliseconds));
-    }
-    
-    async function saveIfBranchMetadata() {
-        const context = getContext();
-        if (typeof context.saveMetadata === 'function') await context.saveMetadata();
-        else context.saveMetadataDebounced?.();
     }
     
     function setHostChatInput(value, { focus = true } = {}) {
@@ -211,7 +197,7 @@ export function createIfBranchModule(deps) {
         };
     }
     
-    async function restoreIfBranchCheckpoint(branch) {
+    function restoreIfBranchCheckpoint(branch) {
         const context = getContext();
         const checkpoint = branch?.checkpoint;
         if (!checkpoint || typeof checkpoint !== 'object') throw new Error('支线缺少开始前的状态快照，无法安全还原变量');
@@ -223,13 +209,13 @@ export function createIfBranchModule(deps) {
             replaceObjectContents(context.extensionSettings.variables.global, checkpoint.globalVariables || {});
             context.saveSettingsDebounced?.();
         }
-        await saveIfBranchMetadata();
     }
     
     async function startIfBranch(promptId) {
-        if (ifBranchStarting) return notify('IF 支线正在开始，请稍候', 'info');
+        if (ifBranchStarting || ifBranchFinishing) return notify('IF 支线正在开始，请稍候', 'info');
         if (ifBranchMetadata()) return notify('当前聊天已有一条进行中的 IF 支线，请先处理它', 'warning');
         if (isHostGenerationBusy()) return notify('酒馆正在生成回复，请等待本轮完成后再开始 IF 支线', 'warning');
+        const origin = chatKey();
         const prompt = ifPromptById(promptId);
         if (!prompt) return notify('找不到这条 IF 开场词', 'error');
         const input = doc.querySelector('#send_textarea');
@@ -244,7 +230,7 @@ export function createIfBranchModule(deps) {
             if (!confirmed) return;
         }
     
-        ifBranchStarting = true;
+        if (origin !== chatKey() || ifBranchMetadata() || isHostGenerationBusy()) return notify('聊天状态已变化，请重新开始', 'warning');
         const context = getContext();
         const chat = getChat();
         const baseLength = chat.length;
@@ -262,17 +248,20 @@ export function createIfBranchModule(deps) {
         };
     
         try {
+            ifBranchStarting = true;
             context.chatMetadata[IF_BRANCH_META_KEY] = branch;
             renderPanel();
-            await saveIfBranchMetadata();
             setHostChatInput(prompt.content, { focus: false });
             send.click();
     
             let firstIndex = -1;
             for (let attempt = 0; attempt < 50; attempt += 1) {
+                if (ifBranchMetadata() !== branch) throw new Error('聊天已变化，已停止标记支线');
                 const current = getChat();
                 if (current.length > baseLength) {
-                    firstIndex = current.findIndex((message, index) => index >= baseLength && isUserMessage(message));
+                    for (let i = baseLength; i < current.length; i++) {
+                        if (isUserMessage(current[i])) { firstIndex = i; break; }
+                    }
                     if (firstIndex >= 0) break;
                 }
                 await branchWait(100);
@@ -283,14 +272,11 @@ export function createIfBranchModule(deps) {
             first.extra[IF_BRANCH_MESSAGE_KEY] = branch.id;
             first.extra.chat_toolbox_if_branch_start = true;
             branch.startIndex = firstIndex;
-            await saveIfBranchMetadata();
-            await saveChat();
-            renderPanel();
+            if (!(await saveChat())) return notify('支线已开始，但聊天保存失败，请检查连接并手动保存', 'warning');
             notify('IF 支线已开始；接下来直接使用酒馆聊天框继续多轮对话', 'success');
         } catch (error) {
-            try { await restoreIfBranchCheckpoint(branch); } catch (_) {
-                delete context.chatMetadata?.[IF_BRANCH_META_KEY];
-                try { await saveIfBranchMetadata(); } catch (_) {}
+            if (ifBranchMetadata() === branch && getChat().length === baseLength) {
+                delete context.chatMetadata[IF_BRANCH_META_KEY];
             }
             notify(error.message || String(error), 'error');
         } finally {
@@ -299,40 +285,14 @@ export function createIfBranchModule(deps) {
         }
     }
     
-    function branchMessageIndex(messageRef) {
-        const chat = getChat();
-        const direct = Number(messageRef);
-        if (Number.isInteger(direct) && direct >= 0 && direct < chat.length) return direct;
-        if (messageRef && typeof messageRef === 'object') {
-            const objectIndex = chat.indexOf(messageRef);
-            if (objectIndex >= 0) return objectIndex;
-            const nested = Number(messageRef.messageId ?? messageRef.message_id ?? messageRef.id);
-            if (Number.isFinite(nested)) {
-                const found = chat.findIndex((message, index) => String(messageId(message, index)) === String(nested));
-                if (found >= 0) return found;
-            }
-        }
-        return chat.length - 1;
-    }
-    
-    function markLatestIfBranchMessage(messageRef) {
-        const branch = ifBranchMetadata();
-        if (!branch) return;
-        const chat = getChat();
-        const index = branchMessageIndex(messageRef);
-        const startIndex = ifBranchStartIndex(branch, chat);
-        if (index < 0 || (startIndex >= 0 && index < startIndex) || !chat[index]) return;
-        const message = chat[index];
-        if (!message.extra || typeof message.extra !== 'object') message.extra = {};
-        message.extra[IF_BRANCH_MESSAGE_KEY] = branch.id;
-        const hasStart = chat.some((item) => item?.extra?.[IF_BRANCH_MESSAGE_KEY] === branch.id && item?.extra?.chat_toolbox_if_branch_start === true);
-        if (!hasStart) message.extra.chat_toolbox_if_branch_start = true;
-        host.setTimeout(() => saveChat(), 0);
-        host.setTimeout(() => {
+    function scheduleBranchRefresh() {
+        if (ifBranchStarting || ifBranchFinishing || !isPanelTabActive('if-branch')) return;
+        host.clearTimeout(refreshTimer);
+        refreshTimer = host.setTimeout(() => {
             if (isPanelTabActive('if-branch')) renderPanel();
-        }, 120);
+        }, 80);
     }
-    
+
     function unbindIfBranchEvents() {
         const source = getContext().eventSource;
         for (const binding of ifBranchEventBindings) {
@@ -355,18 +315,16 @@ export function createIfBranchModule(deps) {
             source.on(type, handler);
             ifBranchEventBindings.push({ type, handler });
         };
-        bind(types.MESSAGE_SENT, (messageRef) => markLatestIfBranchMessage(messageRef));
-        bind(types.MESSAGE_RECEIVED, (messageRef) => markLatestIfBranchMessage(messageRef));
-        bind(types.MESSAGE_DELETED, () => {
-            if (isPanelTabActive('if-branch')) host.setTimeout(renderPanel, 80);
-        });
+        bind(types.MESSAGE_SENT, scheduleBranchRefresh);
+        bind(types.MESSAGE_RECEIVED, scheduleBranchRefresh);
+        bind(types.MESSAGE_DELETED, scheduleBranchRefresh);
         bind(types.CHAT_CHANGED, () => {
             ifBranchReader = null;
             ifPromptEditor = null;
-            if (isPanelTabActive('if-branch')) host.setTimeout(renderPanel, 80);
+            scheduleBranchRefresh();
         });
     }
-    
+
     function createIfBranchFavorite(snapshot) {
         return normalizeIfFavorite({
             id: `if-favorite-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
@@ -380,6 +338,7 @@ export function createIfBranchModule(deps) {
     }
     
     async function finishIfBranch(mode) {
+        if (ifBranchStarting || ifBranchFinishing) return;
         const snapshot = currentIfBranchSnapshot();
         if (!snapshot) return notify('当前聊天没有进行中的 IF 支线', 'info');
         if (isHostGenerationBusy()) return notify('酒馆仍在生成回复，请先停止或等待本轮完成', 'warning');
@@ -397,38 +356,51 @@ export function createIfBranchModule(deps) {
         });
         if (!confirmed) return;
     
-        const favorite = mode === 'collect' ? createIfBranchFavorite(snapshot) : null;
+        const { branch, startIndex, messages } = snapshot;
+        const context = getContext();
+        const chat = context.chat;
+        if (ifBranchFinishing || ifBranchMetadata() !== branch || isHostGenerationBusy()
+            || chat.length !== startIndex + messages.length || ifBranchStartIndex(branch, chat) !== startIndex
+            || messages.some((message, i) => message !== chat[startIndex + i])) {
+            return notify('聊天或支线内容已变化，请核对后重试', 'warning');
+        }
+        ifBranchFinishing = true;
         try {
             if (mode === 'keep') {
-                snapshot.messages.forEach((message) => {
-                    if (!message?.extra) return;
-                    delete message.extra[IF_BRANCH_MESSAGE_KEY];
-                    delete message.extra.chat_toolbox_if_branch_start;
-                });
-                delete getContext().chatMetadata[IF_BRANCH_META_KEY];
-                await saveIfBranchMetadata();
-                await saveChat();
+                delete messages[0].extra[IF_BRANCH_MESSAGE_KEY];
+                delete messages[0].extra.chat_toolbox_if_branch_start;
+                delete context.chatMetadata[IF_BRANCH_META_KEY];
             } else {
-                const context = getContext();
-                while (getChat().length > snapshot.startIndex) {
-                    if (typeof context.deleteLastMessage === 'function') await context.deleteLastMessage();
-                    else getChat().pop();
+                if (!branch.checkpoint?.chatMetadata || !branch.checkpoint.globalVariables) throw new Error('缺少变量快照，未删除支线');
+                if (typeof context.deleteLastMessage !== 'function') throw new Error('酒馆删除接口不可用');
+                if (mode === 'collect') {
+                    const favorites = getSettings().ifBranch.favorites;
+                    favorites.unshift(createIfBranchFavorite(snapshot));
+                    if (!saveSettings()) {
+                        favorites.shift();
+                        throw new Error('收藏保存失败，未删除支线');
+                    }
                 }
-                await restoreIfBranchCheckpoint(snapshot.branch);
-                await saveChat();
-                if (favorite) {
-                    getSettings().ifBranch.favorites.unshift(favorite);
-                    saveSettings();
+                for (let i = messages.length - 1; i >= 0; i--) {
+                    if (ifBranchMetadata() !== branch || chat.at(-1) !== messages[i] || isHostGenerationBusy()) {
+                        throw new Error('聊天状态已变化，已停止删除');
+                    }
+                    await context.deleteLastMessage();
+                    if (ifBranchMetadata() !== branch || chat.length !== startIndex + i) throw new Error('楼层数量异常，已停止删除');
                 }
+                restoreIfBranchCheckpoint(branch);
             }
+            if (!(await saveChat())) throw new Error('本次变更尚未保存，请检查连接并手动保存聊天');
             ifBranchReader = null;
-            renderPanel();
             notify(mode === 'collect' ? '支线已完整收藏并从聊天移除' : mode === 'discard' ? '支线已从聊天移除，开始前变量已还原' : '支线已保留为正式主线', 'success');
         } catch (error) {
             notify(`处理支线失败：${error.message || error}`, 'error');
+        } finally {
+            ifBranchFinishing = false;
+            renderPanel();
         }
     }
-    
+
     async function clearBrokenIfBranchState() {
         const branch = ifBranchMetadata();
         if (!branch) return;
@@ -438,9 +410,9 @@ export function createIfBranchModule(deps) {
             confirmLabel: '清除标记',
             danger: true,
         });
-        if (!confirmed) return;
+        if (!confirmed || ifBranchMetadata() !== branch) return;
         delete getContext().chatMetadata[IF_BRANCH_META_KEY];
-        await saveIfBranchMetadata();
+        if (!(await saveChat())) return notify('标记清除未保存，请检查连接', 'warning');
         renderPanel();
         notify('异常支线标记已清除', 'success');
     }
@@ -632,6 +604,7 @@ export function createIfBranchModule(deps) {
     function destroy() {
         ifBranchReader = null;
         ifPromptEditor = null;
+        host.clearTimeout(refreshTimer);
         unbindIfBranchEvents();
     }
 

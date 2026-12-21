@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.2.18
+// @version      1.2.19
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
@@ -14,7 +14,7 @@ import { createPostEditModule } from './post-edit.js';
 (function () {
     'use strict';
 
-    const VERSION = '1.2.18';
+    const VERSION = '1.2.19';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
@@ -26,22 +26,13 @@ import { createPostEditModule } from './post-edit.js';
     const MAX_RESULTS = 2000;
     const AI_REQUEST_TIMEOUT_SEC = 300;
 
-    let doc = document;
-    let host = window;
-    try {
-        if (window.parent && window.parent !== window && window.parent.document) {
-            doc = window.parent.document;
-            host = window.parent;
-        }
-    } catch (_) {}
+    const doc = document;
+    const host = window;
 
     try { host[INSTANCE_KEY]?.(); } catch (_) {}
 
     let root = null;
     let menuObserver = null;
-    let injectionTimer = null;
-    let onPageHide = null;
-    let onUnload = null;
     let commandHandler = null;
     let destroyed = false;
     let activeTab = 'search';
@@ -50,12 +41,13 @@ import { createPostEditModule } from './post-edit.js';
     let settingsSaveTimer = null;
     let infoMessage = null;
     let initAttempts = 0;
+    let noticeTimer;
     // Keep plugin notifications inside the toolbox so API/save errors do not
     // leak into SillyTavern's page-level toastr layer while the panel is open.
     let transientNotice = null;
     let pendingDialog = null;
     let panelClosing = false;
-    let settings = defaults();
+    let settings;
 
     const INFO = Object.freeze({
         'search-results': '用于查看所有查找结果。点击一条结果可跳到对应楼层，上下按钮可切换当前结果。',
@@ -205,53 +197,33 @@ import { createPostEditModule } from './post-edit.js';
     }
 
 
-    function persistentSettingsSnapshot() {
-        return {
-            ai: { channels: settings.ai.channels.map(normalizeSavedChannel).filter(Boolean) },
-            postEdit: {
-                channelId: settings.postEdit.channelId || 'main',
-                systemPrompt: String(settings.postEdit.systemPrompt ?? defaultPostEditSystemPrompt()),
-                rules: String(settings.postEdit.rules || ''),
-                presets: Array.isArray(settings.postEdit.presets) ? settings.postEdit.presets : [],
-            },
-            ifBranch: {
-                prompts: (Array.isArray(settings.ifBranch.prompts) ? settings.ifBranch.prompts : [])
-                    .map(normalizeIfPrompt)
-                    .filter(Boolean),
-                favorites: (Array.isArray(settings.ifBranch.favorites) ? settings.ifBranch.favorites : [])
-                    .map(normalizeIfFavorite)
-                    .filter(Boolean),
-            },
-        };
-    }
-
-    function saveSettings() {
-        if (settingsSaveTimer) host.clearTimeout(settingsSaveTimer);
+    function saveSettings(saveLibrary = false) {
+        host.clearTimeout(settingsSaveTimer);
         settingsSaveTimer = null;
         try {
             const context = getContext();
-            if (!context.extensionSettings || typeof context.extensionSettings !== 'object') return;
-            context.extensionSettings[STORAGE_KEY] = JSON.parse(JSON.stringify(persistentSettingsSnapshot()));
-            context.saveSettingsDebounced?.();
+            const stored = context.extensionSettings[STORAGE_KEY] || {};
+            const { channelId, systemPrompt, rules, presets } = settings.postEdit;
+            context.extensionSettings[STORAGE_KEY] = {
+                ai: { channels: settings.ai.channels.map(normalizeSavedChannel).filter(Boolean) },
+                postEdit: { channelId, systemPrompt, rules, presets: deepClone(presets) },
+                ifBranch: saveLibrary || !stored.ifBranch ? deepClone(settings.ifBranch) : stored.ifBranch,
+            };
+            context.saveSettingsDebounced();
+            return true;
         } catch (error) {
-            console.warn('[聊天工具箱] 设置保存失败', error);
+            notify(`保存工具箱设置失败：${error.message}`, 'error');
+            return false;
         }
     }
 
-
     function scheduleSettingsSave() {
-        if (settingsSaveTimer) host.clearTimeout(settingsSaveTimer);
-        settingsSaveTimer = host.setTimeout(() => {
-            settingsSaveTimer = null;
-            saveSettings();
-        }, 450);
+        host.clearTimeout(settingsSaveTimer);
+        settingsSaveTimer = host.setTimeout(saveSettings, 450);
     }
 
     function flushSettingsSave() {
-        if (!settingsSaveTimer) return;
-        host.clearTimeout(settingsSaveTimer);
-        settingsSaveTimer = null;
-        saveSettings();
+        if (settingsSaveTimer) saveSettings();
     }
 
     function notify(message, level = 'info') {
@@ -259,12 +231,10 @@ import { createPostEditModule } from './post-edit.js';
         if (root && !root.hidden) {
             transientNotice = { message: String(message), level: String(level || 'info') };
             syncTransientNotice();
-            const snapshot = transientNotice;
-            host.setTimeout(() => {
-                if (transientNotice === snapshot) {
-                    transientNotice = null;
-                    syncTransientNotice();
-                }
+            host.clearTimeout(noticeTimer);
+            noticeTimer = host.setTimeout(() => {
+                transientNotice = null;
+                syncTransientNotice();
             }, level === 'error' ? 9000 : 4200);
             return;
         }
@@ -292,13 +262,16 @@ import { createPostEditModule } from './post-edit.js';
 
     function renderTransientNotice() {
         if (!transientNotice) return '';
-        const tone = transientNotice.level === 'error' ? 'error' : transientNotice.level === 'warning' ? 'warning' : transientNotice.level === 'success' ? 'success' : 'info';
-        return `<div class="ctb-notice-overlay" role="alertdialog" aria-modal="true"><div class="ctb-notice-card is-${tone}"><div class="ctb-notice-title">${tone === 'error' ? '插件错误' : tone === 'warning' ? '提示' : tone === 'success' ? '已完成' : '聊天工具箱'}</div><div class="ctb-notice-message">${escapeHTML(transientNotice.message)}</div><button type="button" class="ctb-button ctb-primary" data-action="close-notice">知道了</button></div></div>`;
+        if (transientNotice.level === 'success') {
+            return `<div class="ctb-success-notice" role="status"><span class="ctb-notice-message">${escapeHTML(transientNotice.message)}</span><button type="button" data-action="close-notice" aria-label="关闭提示">×</button></div>`;
+        }
+        const tone = transientNotice.level === 'error' ? 'error' : transientNotice.level === 'warning' ? 'warning' : 'info';
+        return `<div class="ctb-notice-overlay" role="alertdialog" aria-modal="true"><div class="ctb-notice-card is-${tone}"><div class="ctb-notice-title">${tone === 'error' ? '插件错误' : tone === 'warning' ? '提示' : '聊天工具箱'}</div><div class="ctb-notice-message">${escapeHTML(transientNotice.message)}</div><button type="button" class="ctb-button ctb-primary" data-action="close-notice">知道了</button></div></div>`;
     }
 
     function syncTransientNotice() {
         if (!root || root.hidden) return;
-        const existing = root.querySelector('.ctb-notice-overlay[role="alertdialog"]');
+        const existing = root.querySelector('.ctb-notice-overlay[role="alertdialog"], .ctb-success-notice');
         if (!transientNotice) {
             existing?.remove();
             return;
@@ -383,14 +356,9 @@ import { createPostEditModule } from './post-edit.js';
         dialog.resolve?.(value);
     }
 
+    const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
     function escapeHTML(value) {
-        const node = doc.createElement('div');
-        node.textContent = String(value ?? '');
-        return node.innerHTML;
-    }
-
-    function escapeXml(value) {
-        return String(value ?? '').replace(/[<>&'\"]/g, (char) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[char]));
+        return String(value ?? '').replace(/[&<>"']/g, char => entities[char]);
     }
 
     function escapeRegex(value) {
@@ -403,7 +371,8 @@ import { createPostEditModule } from './post-edit.js';
     }
 
     function countNonWhitespaceCharacters(value) {
-        return Array.from(String(value || '').replace(/\s/g, '')).length;
+        const text = String(value ?? '').replace(/\s/g, '');
+        return /[\uD800-\uDBFF]/.test(text) ? Array.from(text).length : text.length;
     }
 
     function getContext() {
@@ -411,10 +380,7 @@ import { createPostEditModule } from './post-edit.js';
     }
 
     function getChat() {
-        const context = getContext();
-        if (Array.isArray(context.chat)) return context.chat;
-        if (Array.isArray(host.SillyTavern?.chat)) return host.SillyTavern.chat;
-        return [];
+        return getContext().chat ?? [];
     }
 
     function messageId(message, index) {
@@ -460,7 +426,7 @@ import { createPostEditModule } from './post-edit.js';
 
     function messageName(message) {
         if (message?.name !== undefined && message?.name !== null && String(message.name)) return String(message.name);
-        return isUserMessage(message) ? (host.SillyTavern?.name1 || '用户') : (host.SillyTavern?.name2 || '角色');
+        return isUserMessage(message) ? (getContext().name1 || '用户') : (getContext().name2 || '角色');
     }
 
     function isUserMessage(message) {
@@ -473,9 +439,7 @@ import { createPostEditModule } from './post-edit.js';
         const name = String(context.name1 || '').trim();
         const avatarId = personas.user_avatar;
         if (!name || !avatarId) throw new Error('请先在酒馆选择用户名称和头像');
-        const avatar = typeof context.getThumbnailUrl === 'function'
-            ? context.getThumbnailUrl('persona', avatarId)
-            : personas.getUserAvatar(avatarId);
+        const avatar = context.getThumbnailUrl('persona', avatarId);
         return { name, avatar };
     }
 
@@ -502,7 +466,7 @@ import { createPostEditModule } from './post-edit.js';
 
     function currentChatName() {
         const context = getContext();
-        const raw = context.chatMetadata?.title || host.SillyTavern?.chatMetadata?.title || context.chatId || host.SillyTavern?.getCurrentChatId?.() || '当前聊天';
+        const raw = context.chatMetadata?.title || context.chatId || context.getCurrentChatId?.() || '当前聊天';
         return String(raw).replace(/\.(jsonl?|txt)$/i, '').replace(/[\\/:*?"<>|]/g, '').trim() || '当前聊天';
     }
 
@@ -512,24 +476,12 @@ import { createPostEditModule } from './post-edit.js';
     }
 
     async function saveChat() {
-        const context = getContext();
         try {
-            if (typeof context.saveChat === 'function') {
-                await context.saveChat();
-                return true;
-            }
-            if (typeof host.saveChatConditional === 'function') {
-                await host.saveChatConditional();
-                return true;
-            }
-            if (host.TavernHelper?.triggerSlash) {
-                await host.TavernHelper.triggerSlash('/savechat');
-                return true;
-            }
+            return (await getContext().saveChat()) !== false;
         } catch (error) {
             console.warn('[聊天工具箱] 保存失败', error);
+            return false;
         }
-        return false;
     }
 
     async function verifySavedEntries(entries, { timeoutMs = 6000 } = {}) {
@@ -570,10 +522,7 @@ import { createPostEditModule } from './post-edit.js';
                 const message = messages[entry.rawIndex];
                 if (!message) return false;
                 const actual = entry.field === 'force_avatar' ? message.force_avatar : entry.field === 'name' ? String(message.name ?? '') : messageText(message);
-                const expected = entry.field === 'force_avatar' ? entry.after : entry.normalize === false
-                    ? String(entry.after)
-                    : entry.field === 'mes' ? normalizeBlankLines(entry.after) : String(entry.after);
-                return actual === expected;
+                return actual === entry.after;
             });
         } catch (error) {
             if (error?.name !== 'AbortError') console.warn('[聊天工具箱] 保存核验暂时不可用', error);
@@ -585,44 +534,23 @@ import { createPostEditModule } from './post-edit.js';
         const message = getChat()[rawIndex];
         if (!message) return false;
         const context = getContext();
-        const updater = typeof context.updateMessageBlock === 'function'
-            ? context.updateMessageBlock.bind(context)
-            : typeof host.updateMessageBlock === 'function'
-                ? host.updateMessageBlock.bind(host)
-                : null;
-        if (updater) {
-            try {
-                updater(rawIndex, message, { rerenderMessage: true });
-                return true;
-            } catch (error) {
-                console.warn('[聊天工具箱] 酒馆原生楼层重渲染失败，使用备用渲染', error);
-            }
+        try {
+            context.updateMessageBlock(rawIndex, message);
+        } catch (error) {
+            console.warn('[聊天工具箱] 刷新楼层失败', error);
         }
-        const node = doc.querySelector(`.mes[mesid="${escapeCss(rawIndex)}"]`) || doc.querySelectorAll('.mes')[rawIndex];
-        if (!node) return false;
-        const textNode = node.querySelector('.mes_text');
-        if (textNode) {
-            const formatter = host.messageFormatting;
-            const text = messageText(message);
-            if (typeof formatter === 'function') {
-                try { textNode.innerHTML = formatter(text, messageName(message), !!message.is_system, isUserMessage(message), rawIndex, {}, false); }
-                catch (_) { textNode.textContent = text; }
-            } else textNode.textContent = text;
-        }
-        node.querySelectorAll('.ch_name, .mes_name, .name_text').forEach((nameNode) => { nameNode.textContent = messageName(message); });
-        return true;
     }
 
     function emitMessageEdited(rawIndex) {
         const context = getContext();
-        const type = context.eventTypes?.MESSAGE_EDITED || context.event_types?.MESSAGE_EDITED;
+        const type = context.eventTypes?.MESSAGE_EDITED;
         if (!type || typeof context.eventSource?.emit !== 'function') return;
         Promise.resolve(context.eventSource.emit(type, rawIndex)).catch((error) => console.warn('[聊天工具箱] 消息编辑事件发送失败', error));
     }
 
     function emitMessageUpdated(rawIndex) {
         const context = getContext();
-        const type = context.eventTypes?.MESSAGE_UPDATED || context.event_types?.MESSAGE_UPDATED;
+        const type = context.eventTypes?.MESSAGE_UPDATED;
         if (!type || typeof context.eventSource?.emit !== 'function') return;
         Promise.resolve(context.eventSource.emit(type, rawIndex)).catch((error) => console.warn('[聊天工具箱] 消息更新事件发送失败', error));
     }
@@ -643,9 +571,8 @@ import { createPostEditModule } from './post-edit.js';
     function showPanel(tab = activeTab) {
         if (!root) return;
         activeTab = tab;
-        ensureActiveTab();
         root.hidden = false;
-        renderPanel();
+        renderPanel({ remember: false });
     }
 
     async function closePanel() {
@@ -665,7 +592,10 @@ import { createPostEditModule } from './post-edit.js';
             infoMessage = null;
             transientNotice = null;
             cancelPendingDialog();
+            rememberPanelScroll();
+            panelScrollState.delete('search');
             root.hidden = true;
+            root.replaceChildren();
         } finally {
             panelClosing = false;
         }
@@ -689,10 +619,9 @@ import { createPostEditModule } from './post-edit.js';
         isUserMessage,
         currentChatName,
         chatKey,
-        normalizeBlankLines,
         collapseExtraBlankLines,
         escapeHTML,
-        escapeXml,
+        escapeXml: escapeHTML,
         escapeRegex,
         escapeCss,
         saveChat,
@@ -715,7 +644,6 @@ import { createPostEditModule } from './post-edit.js';
         deepClone,
         aiRequestTimeoutSec: AI_REQUEST_TIMEOUT_SEC,
         getSettings: () => settings,
-        defaults,
         getContext,
         getChat,
         messageId,
@@ -750,7 +678,7 @@ import { createPostEditModule } from './post-edit.js';
         getChat,
         currentCharacterCard,
         currentChatName,
-        messageId,
+        chatKey,
         messageText,
         messageName,
         isUserMessage,
@@ -758,7 +686,7 @@ import { createPostEditModule } from './post-edit.js';
         normalizeIfPrompt,
         normalizeIfFavorite,
         countNonWhitespaceCharacters,
-        saveSettings,
+        saveSettings: () => saveSettings(true),
         saveChat,
         notify,
         download,
@@ -779,8 +707,7 @@ import { createPostEditModule } from './post-edit.js';
 
     function currentCharacterCard() {
         const context = getContext();
-        const characterId = context.characterId ?? context.this_chid ?? host.this_chid;
-        return context.characters?.[characterId] || host.characters?.[characterId] || null;
+        return context.characters?.[context.characterId] ?? null;
     }
 
     const worldbook = createWorldbookModule({
@@ -819,6 +746,12 @@ import { createPostEditModule } from './post-edit.js';
     });
 
 
+    const panels = {
+        search: searchExport, export: searchExport,
+        'if-branch': ifBranch, 'post-edit': postEdit,
+        worldbook, 'preset-transfer': presetTransfer,
+    };
+
     function rememberPanelScroll(tab = activeTab) {
         if (!root || root.hidden) return;
         const body = root.querySelector('.ctb-body');
@@ -838,35 +771,28 @@ import { createPostEditModule } from './post-edit.js';
     function restorePanelScroll(tab = activeTab) {
         const state = panelScrollState.get(tab);
         if (!root) return;
-        const card = root.querySelector('.ctb-card');
-        const apply = () => {
-            if (root.hidden || activeTab !== tab || root.querySelector('.ctb-card') !== card) return;
-            const body = root.querySelector('.ctb-body');
-            const tabs = root.querySelector('.ctb-tabs');
-            if (state && body) { body.scrollTop = state.bodyTop; body.scrollLeft = state.bodyLeft; }
-            if (tabs) {
-                tabs.scrollLeft = panelTabsScrollLeft;
-                const active = tabs.querySelector('.ctb-tab.is-active');
-                if (active) {
-                    const left = active.offsetLeft;
-                    const right = left + active.offsetWidth;
-                    const viewportLeft = tabs.scrollLeft;
-                    const viewportRight = viewportLeft + tabs.clientWidth;
-                    if (left < viewportLeft) tabs.scrollLeft = left;
-                    else if (right > viewportRight) tabs.scrollLeft = right - tabs.clientWidth;
-                    panelTabsScrollLeft = tabs.scrollLeft;
-                }
+        const body = root.querySelector('.ctb-body');
+        const tabs = root.querySelector('.ctb-tabs');
+        if (state && body) { body.scrollTop = state.bodyTop; body.scrollLeft = state.bodyLeft; }
+        if (tabs) {
+            tabs.scrollLeft = panelTabsScrollLeft;
+            const active = tabs.querySelector('.ctb-tab.is-active');
+            if (active) {
+                const left = active.getBoundingClientRect().left - tabs.getBoundingClientRect().left + tabs.scrollLeft;
+                const right = left + active.offsetWidth;
+                const viewportLeft = tabs.scrollLeft;
+                const viewportRight = viewportLeft + tabs.clientWidth;
+                if (left < viewportLeft) tabs.scrollLeft = left;
+                else if (right > viewportRight) tabs.scrollLeft = right - tabs.clientWidth;
+                panelTabsScrollLeft = tabs.scrollLeft;
             }
-            if (state) {
-                root.querySelectorAll('[data-ctb-scroll-key]').forEach((node) => {
-                    const saved = state.nodes?.[node.dataset.ctbScrollKey];
-                    if (saved) { node.scrollTop = saved.top; node.scrollLeft = saved.left; }
-                });
-            }
-        };
-        apply();
-        (host.requestAnimationFrame || ((callback) => host.setTimeout(callback, 0)))(apply);
-        host.setTimeout(apply, 60);
+        }
+        if (state) {
+            root.querySelectorAll('[data-ctb-scroll-key]').forEach((node) => {
+                const saved = state.nodes?.[node.dataset.ctbScrollKey];
+                if (saved) { node.scrollTop = saved.top; node.scrollLeft = saved.left; }
+            });
+        }
     }
 
     function renderPanel({ remember = true } = {}) {
@@ -875,16 +801,8 @@ import { createPostEditModule } from './post-edit.js';
         if (remember) rememberPanelScroll(activeTab);
         const total = getChat().length;
         const modules = ensureActiveTab();
-        const renderers = {
-            search: searchExport.renderSearchTab,
-            export: searchExport.renderExportTab,
-            'post-edit': postEdit.renderTab,
-            'if-branch': ifBranch.renderTab,
-            worldbook: worldbook.renderTab,
-            'preset-transfer': presetTransfer.renderTab,
-        };
-        const body = activeTab && renderers[activeTab]
-            ? renderers[activeTab]()
+        const body = panels[activeTab]
+            ? panels[activeTab].renderTab(activeTab)
             : '<div class="ctb-results ctb-results-empty">所有功能都已在 Extensions 设置中关闭；菜单入口会继续保留。</div>';
         const tabs = modules.map((module) => `<button type="button" class="ctb-tab${activeTab === module.tab ? ' is-active' : ''}" data-action="tab" data-tab="${module.tab}">${module.label}</button>`).join('');
         const wideManager = activeTab === 'preset-transfer' || (activeTab === 'worldbook' && worldbook.isWide());
@@ -917,10 +835,7 @@ import { createPostEditModule } from './post-edit.js';
         root = doc.createElement('div');
         root.id = ROOT_ID;
         root.hidden = true;
-        root.addEventListener('click', (event) => {
-            if (event.target === root) closePanel();
-            if (event.target.classList?.contains('ctb-reader-overlay')) ifBranch.closeReader();
-        });
+        root.addEventListener('scroll', searchExport.handleScroll, true);
         root.addEventListener('input', handleInput);
         root.addEventListener('change', handleChange);
         root.addEventListener('keydown', (event) => {
@@ -936,42 +851,26 @@ import { createPostEditModule } from './post-edit.js';
                 resolvePendingDialog(0);
                 return;
             }
-            if (event.key === 'Escape' && ifBranch.hasReader()) {
-                ifBranch.handleGlobalKeydown(event);
-                return;
-            }
             searchExport.handleKeydown(event);
         });
         root.addEventListener('click', (event) => {
+            if (event.target === root) return closePanel();
+            if (event.target.classList?.contains('ctb-reader-overlay')) return ifBranch.closeReader();
             const button = event.target.closest('[data-action]');
-            if (button) handleAction(button.dataset.action, button.dataset, event);
+            if (button) handleAction(button.dataset.action, button.dataset, button);
         });
         doc.body.appendChild(root);
     }
 
     function handleInput(event) {
-        const target = event.target;
-        if (!target) return;
-        searchExport.handleInput(target)
-            || postEdit.handleInput(target)
-            || ifBranch.handleInput(target)
-            || worldbook.handleInput(target)
-            || presetTransfer.handleInput(target);
+        panels[activeTab]?.handleInput(event.target);
     }
 
-
-    async function handleChange(event) {
-        const target = event.target;
-        if (!target) return;
-        if (searchExport.handleChange(target)) return;
-        if (postEdit.handleChange(target)) return;
-        if (await worldbook.handleChange(target)) return;
-        await presetTransfer.handleChange(target);
+    function handleChange(event) {
+        return panels[activeTab]?.handleChange?.(event.target);
     }
 
-
-    async function handleAction(action, data) {
-        if (await searchExport.handleAction(action, data) || await postEdit.handleAction(action, data) || await ifBranch.handleAction(action, data) || await worldbook.handleAction(action, data) || await presetTransfer.handleAction(action, data)) return;
+    function handleAction(action, data, button) {
         switch (action) {
             case 'close': return closePanel();
             case 'toggle-ui-theme':
@@ -986,128 +885,63 @@ import { createPostEditModule } from './post-edit.js';
                 infoMessage = null;
                 activeTab = data.tab;
                 return renderPanel({ remember: false });
-            default: return undefined;
+            default: return panels[activeTab]?.handleAction(action, data, button);
         }
     }
 
-    function findMenuRoot() {
-        const selectors = ['#options', '#options_menu', '#options-menu', '#options-content', '#options-content-wrapper', '.options-content', '#option_list'];
-        for (const selector of selectors) {
-            const menu = doc.querySelector(selector);
-            if (menu) return menu;
-        }
-        return null;
-    }
-
-    function findExtensionsSettingsRoot() {
-        const selectors = [
-            '#extensions_settings',
-            '#extensions_settings2',
-            '.extensions_settings',
-        ];
-        const candidates = [];
-        for (const selector of selectors) {
-            doc.querySelectorAll(selector).forEach((node) => {
-                if (node.id !== SETTINGS_ID && !node.closest(`#${ROOT_ID}`) && !candidates.includes(node)) candidates.push(node);
-            });
-        }
-        // The Extensions drawer is often `display:none` until the user opens
-        // it.  Injecting only into a visible node made the feature switches
-        // disappear entirely on first load.  Prefer a visible root, but keep
-        // a connected hidden root as a reliable fallback; the panel becomes
-        // visible together with the host drawer.
-        return candidates.find((node) => node.isConnected && !node.hidden && node.getClientRects?.().length)
-            || candidates.find((node) => node.isConnected && !node.hidden)
-            || candidates.find((node) => node.isConnected)
-            || null;
-    }
-
-    function injectExtensionSettings() {
-        if (destroyed || !doc.body) return false;
-        const target = findExtensionsSettingsRoot();
-        if (!target) return false;
-        const duplicatePanels = [...doc.querySelectorAll(`#${SETTINGS_ID}`)];
-        let panel = duplicatePanels.find((node) => node.parentElement === target) || duplicatePanels[0] || null;
-        const kept = panel;
-        duplicatePanels.forEach((node) => { if (node !== kept) node.remove(); });
-        if (!panel) {
-            panel = doc.createElement('div');
-            panel.id = SETTINGS_ID;
-            panel.className = 'ctb-extension-settings inline-drawer';
-            panel.innerHTML = `
-                <div class="inline-drawer-toggle inline-drawer-header">
-                    <b>聊天工具箱</b>
-                    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-                </div>
-                <div class="inline-drawer-content">
-                    <div class="ctb-extension-settings-grid">
-                        <div class="ctb-extension-settings-title">功能开关</div>
-                        ${MODULES.map((module) => `<label><input type="checkbox" data-ctb-module="${module.key}"> <span>${module.label}</span></label>`).join('')}
-                    </div>
-                </div>`;
-            panel.addEventListener('change', (event) => {
-                const input = event.target.closest('[data-ctb-module]');
-                if (!input) return;
-                const key = input.dataset.ctbModule;
-                if (!MODULES.some((module) => module.key === key)) return;
-                settings.modules[key] = Boolean(input.checked);
-                ensureActiveTab();
-                renderPanel();
-            });
-        }
+    function injectExtensionSettings(target) {
+        if (destroyed || !target || doc.getElementById(SETTINGS_ID)) return;
+        const panel = doc.createElement('div');
+        panel.id = SETTINGS_ID;
         panel.className = 'ctb-extension-settings inline-drawer';
-        panel.hidden = false;
+        panel.innerHTML = `
+            <div class="inline-drawer-toggle inline-drawer-header">
+                <b>聊天工具箱</b>
+                <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+            </div>
+            <div class="inline-drawer-content">
+                <div class="ctb-extension-settings-grid">
+                    <div class="ctb-extension-settings-title">功能开关</div>
+                    ${MODULES.map((module) => `<label><input type="checkbox" data-ctb-module="${module.key}"> <span>${module.label}</span></label>`).join('')}
+                </div>
+            </div>`;
+        panel.addEventListener('change', (event) => {
+            const input = event.target.closest('[data-ctb-module]');
+            if (!input) return;
+            const key = input.dataset.ctbModule;
+            if (!MODULES.some((module) => module.key === key)) return;
+            settings.modules[key] = Boolean(input.checked);
+            ensureActiveTab();
+            renderPanel();
+        });
         panel.querySelectorAll('[data-ctb-module]').forEach((input) => {
             input.checked = settings.modules?.[input.dataset.ctbModule] !== false;
         });
-        if (panel.parentElement !== target) target.appendChild(panel);
-        return true;
+        target.appendChild(panel);
     }
 
-    function injectMenuEntry() {
-        if (destroyed || !doc.body) return false;
-        const menu = doc.querySelector('#options .options-content') || findMenuRoot();
-        if (!menu) return false;
-        let entry = doc.getElementById(ENTRY_ID);
-        if (!entry) {
-            entry = doc.createElement('a');
-            entry.id = ENTRY_ID;
-            entry.href = '#';
-            entry.className = 'list-group-item';
-            entry.innerHTML = '<i class="fa-lg fa-solid fa-toolbox"></i><span>聊天工具箱</span>';
-            entry.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); showPanel('search'); });
-        }
-        if (entry.parentElement !== menu) menu.appendChild(entry);
-        return true;
+    function injectMenuEntry(menu) {
+        if (destroyed || !menu || doc.getElementById(ENTRY_ID)) return;
+        const entry = doc.createElement('a');
+        entry.id = ENTRY_ID;
+        entry.href = '#';
+        entry.className = 'list-group-item';
+        entry.innerHTML = '<i class="fa-lg fa-solid fa-toolbox"></i><span>聊天工具箱</span>';
+        entry.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); showPanel('search'); });
+        menu.appendChild(entry);
     }
 
-    function hostMutationNeedsInjection(mutations) {
-        const needsMenu = !doc.getElementById(ENTRY_ID)?.isConnected;
-        const needsSettings = !doc.getElementById(SETTINGS_ID)?.isConnected;
-        if (!needsMenu && !needsSettings) return false;
-        const menuSelector = '#options,#options_menu,#options-menu,#options-content,#options-content-wrapper,.options-content,#option_list';
-        const settingsSelector = '#extensions_settings,#extensions_settings2,.extensions_settings';
-        const matchesRelevantNode = (node, selector) => node?.nodeType === 1
-            && (node.matches?.(selector) || node.querySelector?.(selector));
-        for (const mutation of mutations) {
-            const target = mutation.target?.nodeType === 1 ? mutation.target : mutation.target?.parentElement;
-            if (needsMenu && target?.closest?.(menuSelector)) return true;
-            if (needsSettings && target?.closest?.(settingsSelector)) return true;
-            for (const node of [...mutation.addedNodes, ...mutation.removedNodes]) {
-                if ((needsMenu && matchesRelevantNode(node, menuSelector))
-                    || (needsSettings && matchesRelevantNode(node, settingsSelector))) return true;
-            }
-        }
-        return false;
-    }
-
-    function scheduleHostInjection() {
-        if (destroyed || injectionTimer) return;
-        injectionTimer = host.setTimeout(() => {
-            injectionTimer = null;
-            injectMenuEntry();
-            injectExtensionSettings();
-        }, 180);
+    function mountControls() {
+        const menu = doc.getElementById('options');
+        const drawer = doc.getElementById('extensions_settings');
+        const mount = () => {
+            injectMenuEntry(menu?.querySelector('.options-content') || menu);
+            injectExtensionSettings(drawer);
+        };
+        mount();
+        menuObserver = new MutationObserver(mount);
+        if (menu) menuObserver.observe(menu, { childList: true, subtree: true });
+        if (drawer) menuObserver.observe(drawer, { childList: true });
     }
 
     function registerSlashCommand() {
@@ -1118,8 +952,7 @@ import { createPostEditModule } from './post-edit.js';
             // 注册一次斜杠命令，实例重载时只替换回调。
             host[COMMAND_HANDLER_KEY] = commandHandler;
             if (host[COMMAND_REGISTERED_KEY]) return;
-            const parser = host.SillyTavern?.SlashCommandParser;
-            const command = host.SillyTavern?.SlashCommand;
+            const { SlashCommandParser: parser, SlashCommand: command } = getContext();
             if (parser && command?.fromProps) {
                 parser.addCommandObject(command.fromProps({
                     name: 'chat-toolbox',
@@ -1136,14 +969,11 @@ import { createPostEditModule } from './post-edit.js';
         flushSettingsSave();
         destroyed = true;
         searchExport.destroy();
-        if (injectionTimer) host.clearTimeout(injectionTimer);
-        injectionTimer = null;
         menuObserver?.disconnect();
-        if (onPageHide) host.removeEventListener('pagehide', onPageHide);
-        if (onUnload) host.removeEventListener('unload', onUnload);
+        host.clearTimeout(noticeTimer);
+        host.removeEventListener('pagehide', destroy);
+        cancelPendingDialog();
         host.removeEventListener('keydown', ifBranch.handleGlobalKeydown, true);
-        onPageHide = null;
-        onUnload = null;
         if (host[COMMAND_HANDLER_KEY] === commandHandler) {
             host[COMMAND_HANDLER_KEY] = null;
         }
@@ -1161,20 +991,10 @@ import { createPostEditModule } from './post-edit.js';
         if ((!context || !context.extensionSettings) && initAttempts++ < 30) return host.setTimeout(init, 100);
         settings = loadSettings();
         createUI();
-        injectMenuEntry();
-        injectExtensionSettings();
-        host.setTimeout(scheduleHostInjection, 800);
-        host.setTimeout(scheduleHostInjection, 2200);
-        menuObserver = new MutationObserver((mutations) => {
-            if (hostMutationNeedsInjection(mutations)) scheduleHostInjection();
-        });
-        menuObserver.observe(doc.body, { childList: true, subtree: true });
+        mountControls();
         registerSlashCommand();
         ifBranch.bindEvents();
-        onPageHide = destroy;
-        onUnload = destroy;
-        host.addEventListener('pagehide', onPageHide, { once: true });
-        host.addEventListener('unload', onUnload, { once: true });
+        host.addEventListener('pagehide', destroy, { once: true });
         host.addEventListener('keydown', ifBranch.handleGlobalKeydown, true);
         host[INSTANCE_KEY] = destroy;
         console.info(`[聊天工具箱] v${VERSION} 已加载`);

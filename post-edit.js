@@ -1,6 +1,6 @@
 export function createPostEditModule(deps) {
     const {
-        host, aiRequestTimeoutSec, getSettings, defaults, getContext, getChat, deepClone,
+        host, aiRequestTimeoutSec, getSettings, getContext, getChat, deepClone,
         messageId, messageText, setMessageText, isAssistantMessage,
         escapeRegex, normalizeBlankLines, saveChat, verifySavedEntries,
         refreshVisibleMessage, emitMessageEdited, emitMessageUpdated,
@@ -41,8 +41,9 @@ export function createPostEditModule(deps) {
     
     function postEditTagMatch(text, rawTag) {
         const tag = String(rawTag || '').trim().replace(/^<|>$/g, '');
+        if (!tag) return { tag, innerStart: 0, innerEnd: text.length, content: text };
         if (!/^[A-Za-z][\w.-]*$/.test(tag)) throw new Error('正文标签名无效，请填写 content 这类单独标签名');
-        const regex = new RegExp(`<${escapeRegex(tag)}\\b[^>]*>([\\s\\S]*?)<\\/${escapeRegex(tag)}\\s*>`, 'i');
+        const regex = new RegExp(`<${escapeRegex(tag)}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escapeRegex(tag)}\\s*>`, 'i');
         const match = regex.exec(String(text ?? ''));
         if (!match) return null;
         const openingLength = match[0].indexOf('>') + 1;
@@ -72,7 +73,7 @@ export function createPostEditModule(deps) {
                 floor: selected.id,
                 originalFull: selected.text,
                 originalContent: match.content,
-                revisedContent: '',
+                message: selected.raw,
                 tag: match.tag,
             };
             postEditReview = [];
@@ -81,7 +82,7 @@ export function createPostEditModule(deps) {
             getSettings().postEdit.floor = String(selected.id);
             if (!silent) {
                 renderPanel();
-                notify(`已读取楼层 #${selected.id} 的 <${match.tag}> 正文`, 'success');
+                notify(`已读取楼层 #${selected.id} 的正文`, 'success');
             }
             return true;
         } catch (error) {
@@ -368,24 +369,15 @@ export function createPostEditModule(deps) {
         renderPanel();
     }
     
-    function cleanPostEditOutput(value, tag) {
-        let text = String(value ?? '').trim();
-        text = text.replace(/^```(?:\w+)?\s*/i, '').replace(/\s*```$/, '').trim();
-        try {
-            const tagged = postEditTagMatch(text, tag);
-            if (tagged) text = tagged.content;
-        } catch (_) {}
+    function cleanPostEditOutput(value) {
+        const text = String(value ?? '').trim().replace(/^```(?:\w+)?\s*/i, '').replace(/\s*```$/, '').trim();
         return normalizeBlankLines(text);
     }
-    
+
     function postEditParagraphs(value) {
-        return String(value ?? '')
-            .replace(/\r\n?/g, '\n')
-            .split(/\n[ \t]*\n+/)
-            .map((paragraph) => paragraph.trim())
-            .filter(Boolean);
+        return postEditParagraphRanges(value).ranges.map(range => range.text);
     }
-    
+
     function postEditParagraphId(number) {
         return `P${String(Math.max(1, Number(number) || 1)).padStart(4, '0')}`;
     }
@@ -404,33 +396,18 @@ export function createPostEditModule(deps) {
             .trim();
     }
     
-    function resolvePostEditParagraph(item, fallbackIndex, records) {
-        const rawId = typeof item === 'object' && item
-            ? item.id ?? item.paragraph_id ?? item.paragraphId
-            : '';
-        const idMatch = String(rawId ?? '').trim().match(/^P?0*(\d+)$/i);
-        const byId = idMatch ? records[Number(idMatch[1]) - 1] : null;
-        const suppliedOriginal = typeof item === 'object' && item
-            ? item.original ?? item.before ?? item.source
-            : '';
-        const comparableOriginal = postEditComparableText(suppliedOriginal);
-        if (comparableOriginal) {
-            const exact = records.filter((record) => postEditComparableText(record.text) === comparableOriginal);
-            // The copied source text is a stronger locator than a model-invented
-            // paragraph number.  Only use it when the match is unique, so repeated
-            // paragraphs can never silently redirect a patch.
-            if (exact.length === 1) return exact[0];
-            if (byId && postEditComparableText(byId.text) === comparableOriginal) return byId;
-        }
-        if (byId) return byId;
-        const rawParagraph = typeof item === 'object' && item
-            ? item.paragraph ?? item.index ?? item.paragraph_number
-            : fallbackIndex + 1;
-        const paragraphMatch = String(rawParagraph ?? '').trim().match(/^P?0*(\d+)$/i);
-        const paragraph = paragraphMatch ? Number(paragraphMatch[1]) : Number(rawParagraph);
-        return Number.isInteger(paragraph) ? records[paragraph - 1] || null : null;
+    function resolvePostEditParagraph(item, index, records, byText) {
+        const id = typeof item === 'string' ? index + 1
+            : item?.id ?? item?.paragraph_id ?? item?.paragraphId ?? item?.paragraph ?? item?.index ?? item?.paragraph_number;
+        const number = String(id ?? '').trim().match(/^P?(\d+)$/i);
+        const candidate = number && records[Number(number[1]) - 1];
+        const original = postEditComparableText(item?.original ?? item?.before ?? item?.source);
+        if (!original || (candidate && postEditComparableText(candidate.text) === original)) return candidate;
+        const unique = byText.get(original);
+        if (!unique) throw new Error(`第 ${index + 1} 项修改的原文无法唯一定位，请核对模型返回的段落编号和原文`);
+        return unique;
     }
-    
+
     function postEditParagraphRanges(value) {
         const source = String(value ?? '');
         const ranges = [];
@@ -443,7 +420,7 @@ export function createPostEditModule(deps) {
             const start = segmentStart + leading;
             const end = Math.max(start, segmentEnd - trailing);
             const text = source.slice(start, end);
-            if (text) ranges.push({ number: ranges.length + 1, start, end, text });
+            if (text) ranges.push({ start, end, text: text.replace(/\r\n?/g, '\n') });
         };
         for (const match of source.matchAll(separator)) {
             append(match.index);
@@ -481,32 +458,20 @@ export function createPostEditModule(deps) {
             : Array.isArray(parsed?.paragraphs)
             ? parsed.paragraphs
             : Array.isArray(parsed?.changes) ? parsed.changes : null;
-        if (!rawItems && !parsed) {
-            const revised = cleanPostEditOutput(value, '');
-            const revisedParagraphs = postEditParagraphs(revised);
-            if (revisedParagraphs.length !== originalParagraphs.length) {
-                throw new Error(`模型返回了 ${revisedParagraphs.length} 段，但原正文有 ${originalParagraphs.length} 段`);
-            }
-            return {
-                fullRevised: revised,
-                reviews: revisedParagraphs.map((replacement, index) => ({
-                    paragraph: index + 1,
-                    original: originalParagraphs[index] || '',
-                    reason: '模型未返回逐段原因；请人工核对。',
-                    replacement,
-                    decision: 'pending',
-                })).filter((item) => item.original !== item.replacement),
-            };
+        const byText = new Map();
+        for (const record of records) {
+            const key = postEditComparableText(record.text);
+            byText.set(key, byText.has(key) ? null : record);
         }
         const reviewsByParagraph = new Map();
         for (const [index, item] of (rawItems || []).entries()) {
-            const record = resolvePostEditParagraph(item, index, records);
+            const record = resolvePostEditParagraph(item, index, records, byText);
             if (!record) continue;
             const paragraph = record.paragraph;
             const original = record.text;
             const replacement = cleanPostEditOutput(typeof item === 'string'
                 ? item
-                : item?.revised ?? item?.replacement ?? item?.after ?? '', '');
+                : item?.revised ?? item?.replacement ?? item?.after ?? '');
             if (!replacement || replacement === original) continue;
             const review = {
                 id: record.id,
@@ -522,48 +487,23 @@ export function createPostEditModule(deps) {
             }
             reviewsByParagraph.set(paragraph, review);
         }
-        const reviews = [...reviewsByParagraph.values()].sort((a, b) => a.paragraph - b.paragraph);
-        const fullText = typeof parsed === 'string'
-            ? parsed
-            : parsed?.full_text ?? parsed?.fullText ?? parsed?.revised_text ?? parsed?.revisedText;
-        const candidate = typeof fullText === 'string' && fullText.trim()
-            ? cleanPostEditOutput(fullText, '')
-            : '';
-        const patched = originalParagraphs.map((paragraph, index) => {
-            const review = reviews.find((item) => item.paragraph === index + 1);
-            return review ? review.replacement : paragraph;
-        }).join('\n\n');
-        // Use a complete draft only when it keeps the same paragraph count.
-        // Otherwise rebuild it from validated patches so one malformed field
-        // cannot make the whole operation fail.
-        // When validated paragraph patches exist, they are the only source of
-        // truth for the full preview.  A model-provided full_text may look valid
-        // while shifting one paragraph, so it must not override stable IDs.
-        let fullRevised = reviews.length
-            ? patched
-            : candidate && postEditParagraphs(candidate).length === originalParagraphs.length
-                ? candidate
-                : patched;
-        if (!reviews.length && candidate && candidate !== originalContent) {
-            const candidateParagraphs = postEditParagraphs(candidate);
-            if (candidateParagraphs.length === originalParagraphs.length) {
-                candidateParagraphs.forEach((replacement, index) => {
-                    if (replacement !== originalParagraphs[index]) {
-                        reviews.push({
-                            paragraph: index + 1,
-                            original: originalParagraphs[index],
-                            reason: '模型未返回逐段原因；请人工核对。',
-                            replacement,
-                            decision: 'pending',
-                        });
-                    }
-                });
-                fullRevised = candidateParagraphs.join('\n\n');
-            }
+        if (reviewsByParagraph.size || rawItems?.length) {
+            return [...reviewsByParagraph.values()].sort((a, b) => a.paragraph - b.paragraph);
         }
-        return { fullRevised: normalizeBlankLines(fullRevised), reviews };
+        const fullText = parsed == null ? value : typeof parsed === 'string' ? parsed
+            : parsed.full_text ?? parsed.fullText ?? parsed.revised_text ?? parsed.revisedText;
+        if (!fullText) return [];
+        const paragraphs = postEditParagraphs(cleanPostEditOutput(fullText));
+        if (paragraphs.length !== records.length) throw new Error(`模型返回了 ${paragraphs.length} 段，但原正文有 ${records.length} 段`);
+        return paragraphs.map((replacement, index) => ({
+            paragraph: index + 1,
+            original: originalParagraphs[index],
+            reason: '模型未返回逐段原因；请人工核对。',
+            replacement,
+            decision: 'pending',
+        })).filter(item => item.original !== item.replacement);
     }
-    
+
     function buildPostEditRequest() {
         const config = getSettings().postEdit;
         const paragraphs = postEditParagraphRecords(postEditDraft?.originalContent || '');
@@ -628,8 +568,15 @@ export function createPostEditModule(deps) {
         return null;
     }
     
+    function draftIsCurrent(draft) {
+        const config = getSettings().postEdit;
+        return draft && draft === postEditDraft && getChat()[draft.rawIndex] === draft.message
+            && messageText(draft.message) === draft.originalFull && String(draft.floor) === config.floor
+            && draft.tag === String(config.tag ?? '').trim().replace(/^<|>$/g, '');
+    }
+
     function previewPostEditPrompt() {
-        if (!postEditDraft && !preparePostEditFloor({ silent: true })) return notify('请先读取要修改的 AI 楼层', 'warning');
+        if (!draftIsCurrent(postEditDraft) && !preparePostEditFloor({ silent: true })) return notify('请先读取要修改的 AI 楼层', 'warning');
         try {
             postEditPromptPreview = buildPromptPreview(buildPostEditRequest());
         } catch (error) {
@@ -642,9 +589,8 @@ export function createPostEditModule(deps) {
     
     async function runPostEdit() {
         if (postEditLoading) return;
-        if (!postEditDraft && !preparePostEditFloor({ silent: true })) {
-            return notify(`所选 AI 回复中没有找到 <${getSettings().postEdit.tag || 'content'}> 正文`, 'warning');
-        }
+        const draft = postEditDraft;
+        if (!draftIsCurrent(draft)) return notify('聊天、正文或选择范围已变化，请重新读取楼层', 'warning');
         const config = getSettings().postEdit;
         if (!String(config.rules || '').trim()) return notify('请填写词句修改规则', 'warning');
         postEditLoading = true;
@@ -655,10 +601,8 @@ export function createPostEditModule(deps) {
             const messages = buildPostEditRequest();
             postEditPromptPreview = buildPromptPreview(messages);
             const output = await callAiText(messages);
-            const parsed = parsePostEditResult(output, postEditDraft.originalContent);
-            if (!parsed.fullRevised) throw new Error('API 返回了空文本');
-            postEditReview = parsed.reviews;
-            postEditDraft.revisedContent = parsed.fullRevised;
+            if (!draftIsCurrent(draft)) return notify('聊天或楼层已变化，本次返回未应用', 'warning');
+            postEditReview = parsePostEditResult(output, draft.originalContent);
             postEditReviewEditingIndex = -1;
             if (!postEditReview.length) throw new Error('没有得到可审核的逐段修改，请检查 system 提示词或模型返回格式');
             notify(`API 修改完成，共 ${postEditReview.length} 段待审核`, 'success');
@@ -672,20 +616,19 @@ export function createPostEditModule(deps) {
     }
     
     async function applyPostEdit() {
-        if (!postEditDraft?.revisedContent || !postEditReview.length) return notify('请先调用 API 并审核至少一段修改', 'warning');
-        const message = getChat()[postEditDraft.rawIndex];
-        if (!message) return notify('原消息已经不存在', 'warning');
-        const before = messageText(message);
-        if (before !== postEditDraft.originalFull) return notify('原回复在读取后已经变化，请重新读取最新正文', 'warning');
+        if (postEditLoading) return;
+        const draft = postEditDraft;
+        if (!draft || !postEditReview.length) return notify('请先调用 API 并审核至少一段修改', 'warning');
+        if (!draftIsCurrent(draft)) return notify('聊天、正文或选择范围已变化，请重新读取楼层', 'warning');
+        const { message, rawIndex, originalFull: before } = draft;
+        let after;
         try {
-            const match = postEditTagMatch(before, postEditDraft.tag);
-            if (!match) throw new Error(`原回复中已经找不到 <${postEditDraft.tag}> 标签`);
+            const match = postEditTagMatch(before, draft.tag);
             const accepted = postEditReview.filter((item) => item.decision === 'accept');
             if (!accepted.length) return notify('请先点击“采用这段”或“全部采用”', 'warning');
             const split = postEditParagraphRanges(match.content);
             const originalParagraphs = split.ranges.map((item) => item.text);
-            const acceptedByParagraph = new Map(accepted.map((review) => [Number(review.paragraph), review]));
-            const patches = [...acceptedByParagraph.values()].map((review) => {
+            const patches = accepted.map((review) => {
                 const range = split.ranges[Number(review.paragraph) - 1];
                 if (!range) throw new Error(`P${review.paragraph} 已无法对应原正文，请重新读取该楼层`);
                 return {
@@ -697,40 +640,41 @@ export function createPostEditModule(deps) {
             patches.forEach((patch) => {
                 revisedContent = revisedContent.slice(0, patch.start) + patch.replacement + revisedContent.slice(patch.end);
             });
-            // Only replace the exact inner range of the requested tag.  Do not
-            // normalize or rebuild the rest of the message: unrelated text,
-            // tags and whitespace must remain byte-for-byte unchanged.
-            const after = before.slice(0, match.innerStart) + revisedContent + before.slice(match.innerEnd);
+            after = before.slice(0, match.innerStart) + revisedContent + before.slice(match.innerEnd);
             if (after === before) return notify('采用后内容没有变化', 'info');
+            postEditLoading = true;
+            const entry = { rawIndex, message, field: 'mes', before, after };
             setMessageText(message, after);
-            const saved = await saveChat();
-            if (!saved) {
-                setMessageText(message, before);
-                throw new Error('酒馆没有返回可用的保存结果');
+            if (!(await saveChat())) throw new Error('酒馆未能保存聊天');
+            if (getChat()[rawIndex] !== message) return notify('已切换聊天，请回到原聊天核对保存结果', 'info');
+            const verified = await verifySavedEntries([entry]);
+            if (verified === false) throw new Error('聊天文件回读结果与修改内容不一致');
+            if (getChat()[rawIndex] !== message || messageText(message) !== after) return;
+            rememberUndo([entry], `词句修改 #${draft.floor}`);
+            refreshVisibleMessage(rawIndex);
+            emitMessageEdited(rawIndex);
+            emitMessageUpdated(rawIndex);
+            if (draft === postEditDraft) {
+                draft.originalFull = after;
+                draft.originalContent = revisedContent;
+                postEditReview = [];
+                postEditPromptPreview = null;
             }
-            const verified = await verifySavedEntries([{ rawIndex: postEditDraft.rawIndex, field: 'mes', after, normalize: false }]);
-            if (verified === false) {
-                setMessageText(message, before);
-                throw new Error('聊天文件回读结果与修改内容不一致');
-            }
-            rememberUndo([{ rawIndex: postEditDraft.rawIndex, field: 'mes', before }], `AI 后修改 #${postEditDraft.floor}`, true);
-            refreshVisibleMessage(postEditDraft.rawIndex);
-            emitMessageEdited(postEditDraft.rawIndex);
-            emitMessageUpdated(postEditDraft.rawIndex);
-            postEditDraft.originalFull = after;
-            postEditDraft.originalContent = revisedContent;
-            postEditDraft.revisedContent = '';
-            postEditReview = [];
-            postEditPromptPreview = null;
-            renderPanel();
-            notify(`已采用并保存楼层 #${postEditDraft.floor}`, 'success');
+            notify(`已采用并保存楼层 #${draft.floor}`, 'success');
         } catch (error) {
-            setMessageText(message, before);
-            refreshVisibleMessage(postEditDraft.rawIndex);
+            if (postEditLoading && messageText(message) === after) {
+                setMessageText(message, before);
+                if (getChat()[rawIndex] === message) refreshVisibleMessage(rawIndex);
+            }
             notify(error.message, 'error');
+        } finally {
+            if (postEditLoading) {
+                postEditLoading = false;
+                renderPanel();
+            }
         }
     }
-    
+
     function renderChannelSettings() {
         const featureSettings = getSettings().postEdit;
         const currentId = featureSettings.channelId || 'main';
@@ -768,30 +712,20 @@ export function createPostEditModule(deps) {
             ${editorForm || summary}`;
     }
     
-    function renderPostEditParagraphPreview(value, changedParagraphs) {
-        const paragraphs = postEditParagraphs(value);
+    function renderPostEditParagraphPreview(paragraphs, changedParagraphs, revised = false) {
         if (!paragraphs.length) return '<em>（空）</em>';
         return paragraphs.map((paragraph, index) => {
             const changed = changedParagraphs.has(index + 1) ? ' class="ctb-post-changed"' : '';
-            return `<span${changed}>${escapeHTML(paragraph)}</span>`;
+            return `<span${changed}>${escapeHTML(revised ? changedParagraphs.get(index + 1) ?? paragraph : paragraph)}</span>`;
         }).join('\n\n');
     }
     
     function renderPostEditTab() {
-        const config = getSettings().postEdit || defaults().postEdit;
+        const config = getSettings().postEdit;
         const draft = postEditDraft;
-        const revised = draft?.revisedContent || '';
         const acceptedCount = postEditReview.filter((item) => item.decision === 'accept').length;
-        const changedParagraphs = new Set(postEditReview.map((item) => Number(item.paragraph)).filter(Number.isInteger));
-        if (draft && revised) {
-            const originalParagraphs = postEditParagraphs(draft.originalContent);
-            const revisedParagraphs = postEditParagraphs(revised);
-            if (originalParagraphs.length === revisedParagraphs.length) {
-                revisedParagraphs.forEach((paragraph, index) => {
-                    if (paragraph !== originalParagraphs[index]) changedParagraphs.add(index + 1);
-                });
-            }
-        }
+        const changedParagraphs = new Map(postEditReview.map(item => [item.paragraph, item.replacement]));
+        const paragraphs = draft ? postEditParagraphs(draft.originalContent) : [];
         const presetOptions = [`<option value="">选择规则预设…</option>`].concat((config.presets || []).map((preset) => `<option value="${escapeHTML(preset.id)}"${config.selectedPresetId === preset.id ? ' selected' : ''}>${escapeHTML(preset.name)}</option>`)).join('');
         const reviewList = postEditReview.length ? `<section class="ctb-section">
             <div class="ctb-section-title">逐段审核 <span>${acceptedCount} / ${postEditReview.length} 段将采用</span></div>
@@ -814,7 +748,7 @@ export function createPostEditModule(deps) {
             </section>
             <section class="ctb-section">
                 <div class="ctb-section-title">楼层与正文标签 ${infoButton('post-edit-scope')}</div>
-                <div class="ctb-inline"><input class="ctb-input" id="ctb-post-edit-floor" type="number" min="0" placeholder="楼层号（留空=最新 AI）" value="${escapeHTML(config.floor || '')}"><input class="ctb-input" id="ctb-post-edit-tag" placeholder="content" value="${escapeHTML(config.tag || 'content')}"><button type="button" class="ctb-button" data-action="prepare-post-edit">读取楼层</button></div>
+                <div class="ctb-inline"><input class="ctb-input" id="ctb-post-edit-floor" type="number" min="0" placeholder="楼层号（留空=最新 AI）" value="${escapeHTML(config.floor || '')}"><input class="ctb-input" id="ctb-post-edit-tag" placeholder="留空处理整条正文" value="${escapeHTML(config.tag ?? 'content')}"><button type="button" class="ctb-button" data-action="prepare-post-edit">读取楼层</button></div>
             </section>
             <section class="ctb-section">
                 <div class="ctb-section-title">生成渠道 ${infoButton('channel-main')}</div>
@@ -839,8 +773,8 @@ export function createPostEditModule(deps) {
             ${postEditPromptPreview ? `<section class="ctb-section ctb-prompt-preview"><div class="ctb-section-title"><span>实际发送预览 · 总字数 ${postEditPromptPreview.characters}</span><button type="button" class="ctb-review-expand" data-action="close-post-edit-preview" title="关闭预览" aria-label="关闭预览">×</button></div><pre>${escapeHTML(postEditPromptPreview.text)}</pre></section>` : ''}
             ${draft ? `<section class="ctb-section ctb-post-preview">
                 <div class="ctb-section-title">楼层 #${escapeHTML(draft.floor)} · 修改预览</div>
-                <div class="ctb-post-column"><div class="ctb-post-label">原正文</div><pre class="ctb-post-text" data-ctb-scroll-key="post-edit-original">${renderPostEditParagraphPreview(draft.originalContent, changedParagraphs)}</pre></div>
-                <div class="ctb-post-column"><div class="ctb-post-label">完整修改后</div><pre class="ctb-post-text" data-ctb-scroll-key="post-edit-revised">${revised ? renderPostEditParagraphPreview(revised, changedParagraphs) : '点击“调用 API 修改”后显示结果。'}</pre></div>
+                <div class="ctb-post-column"><div class="ctb-post-label">原正文</div><pre class="ctb-post-text" data-ctb-scroll-key="post-edit-original">${renderPostEditParagraphPreview(paragraphs, changedParagraphs)}</pre></div>
+                <div class="ctb-post-column"><div class="ctb-post-label">完整修改后</div><pre class="ctb-post-text" data-ctb-scroll-key="post-edit-revised">${changedParagraphs.size ? renderPostEditParagraphPreview(paragraphs, changedParagraphs, true) : '点击“调用 API 修改”后显示结果。'}</pre></div>
              </section>` : '<div class="ctb-results ctb-results-empty">先选择楼层并读取正文，再调用 API 生成修改预览。</div>'}
             ${reviewList}`;
     }
@@ -854,15 +788,7 @@ export function createPostEditModule(deps) {
         else if (id === 'ctb-post-edit-preset-name') getSettings().postEdit.presetName = target.value;
         else if (id?.startsWith('ctb-post-edit-review-revised-')) {
             const index = Number(id.slice('ctb-post-edit-review-revised-'.length));
-            if (postEditReview[index]) {
-                postEditReview[index].replacement = target.value;
-                if (postEditDraft) {
-                    postEditDraft.revisedContent = postEditParagraphs(postEditDraft.originalContent).map((paragraph, paragraphIndex) => {
-                        const item = postEditReview.find((review) => review.paragraph === paragraphIndex + 1);
-                        return item ? item.replacement : paragraph;
-                    }).join('\n\n');
-                }
-            }
+            if (postEditReview[index]) postEditReview[index].replacement = target.value;
         } else if (target?.dataset?.channelId) {
             const channel = channelEditor?.draft?.id === target.dataset.channelId ? channelEditor.draft : null;
             if (!channel) return true;

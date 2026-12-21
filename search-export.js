@@ -2,7 +2,7 @@ export function createSearchExportModule(deps) {
     const {
         host, doc, prefix, maxResults, getSettings, getContext, getChat,
         messageId, messageName, messageText, setMessageText, isUserMessage,
-        currentChatName, chatKey, normalizeBlankLines, collapseExtraBlankLines,
+        currentChatName, chatKey, collapseExtraBlankLines,
         escapeHTML, escapeXml, escapeRegex, escapeCss, saveChat,
         verifySavedEntries, refreshVisibleMessage, emitMessageEdited,
         emitMessageUpdated, download, notify, renderPanel, closePanel,
@@ -15,7 +15,9 @@ export function createSearchExportModule(deps) {
     let currentResultIndex = -1;
     let lastSearchKey = '';
     let lastUndo = null;
-    let dirtyChanges = new Map();
+    const dirtyChanges = new Map();
+    const resultBatchSize = 100;
+    let resultLimit = resultBatchSize;
     let searchSaveState = { saving: false, phase: '', startedAt: 0 };
     let searchSaveTimer = null;
     let userIdentityLoading = false;
@@ -57,7 +59,7 @@ export function createSearchExportModule(deps) {
     function fieldValue(row, scope) {
         if (scope === 'mes') {
             const staged = dirtyChanges.get(dirtyKey(row.rawIndex, scope));
-            if (staged) return staged.after;
+            if (staged && staged.message === row.raw) return staged.after;
             return row.text;
         }
         if (scope === 'json') {
@@ -136,9 +138,10 @@ export function createSearchExportModule(deps) {
         return JSON.stringify([chatKey(), ui.scope, ui.query, ui.regex, ui.scope === 'mes' && ui.tagEnabled ? ui.searchTag.trim() : null]);
     }
     
-    function executeSearch({ preserveIndex = false, silent = false } = {}) {
+    function executeSearch({ preserveIndex = false, silent = false, replaced = null } = {}) {
         const query = String(ui.query || '');
         const previousIndex = currentResultIndex;
+        if (!preserveIndex && !replaced) resultLimit = resultBatchSize;
         if (!query.trim()) {
             results = [];
             currentResultIndex = -1;
@@ -159,16 +162,22 @@ export function createSearchExportModule(deps) {
                 for (const [lo, hi] of searchRanges(value, tag)) {
                     const segment = value.slice(lo, hi);
                     for (const match of segment.matchAll(regex)) {
-                        found.push({ ...row, scope: ui.scope, scanned: value, lo, hi, start: lo + match.index, length: match[0].length, match: match[0], preview: previewFor(segment, match.index, match[0].length), occurrence: ++occurrence });
+                        found.push({
+                            rawIndex: row.rawIndex, id: row.id, name: row.name, scope: ui.scope,
+                            scanned: value, lo, hi, start: lo + match.index, match: match[0],
+                            occurrence: ++occurrence,
+                        });
                         if (found.length >= MAX_RESULTS) break rows;
                     }
                 }
             }
             results = found;
-            currentResultIndex = found.length ? (preserveIndex ? Math.min(Math.max(previousIndex, 0), found.length - 1) : 0) : -1;
+            currentResultIndex = Math.min(preserveIndex ? Math.max(previousIndex, 0) : 0, found.length - 1);
+            if (replaced && found.length) currentResultIndex = nextReplacementIndex(replaced);
+            resultLimit = Math.max(resultLimit, currentResultIndex + 1);
             renderPanel();
+            if (found.length) revealResult();
             if (!silent && !found.length) notify('没有找到匹配内容', 'info');
-            else if (!silent && found.length >= MAX_RESULTS) notify(`结果超过 ${MAX_RESULTS} 条，仅显示前 ${MAX_RESULTS} 条`, 'warning');
         } catch (error) {
             results = [];
             currentResultIndex = -1;
@@ -181,18 +190,49 @@ export function createSearchExportModule(deps) {
         return results[currentResultIndex] || null;
     }
     
-    function selectResult(index, jump) {
+    function extendResults(list) {
+        const start = resultLimit;
+        resultLimit = Math.min(results.length, Math.max(start + resultBatchSize, currentResultIndex + 1));
+        list.insertAdjacentHTML('beforeend', renderResultRows(start));
+    }
+
+    function handleScroll(event) {
+        const list = event.target;
+        if (list.id === 'ctb-results' && resultLimit < results.length
+            && list.scrollHeight - list.scrollTop - list.clientHeight < 200) extendResults(list);
+    }
+
+    function revealResult() {
+        const root = getRoot();
+        const list = root?.querySelector('#ctb-results');
+        if (!list) return;
+        if (currentResultIndex >= resultLimit) extendResults(list);
+        const row = list.querySelector(`[data-result-index="${currentResultIndex}"]`);
+        root.querySelector('.ctb-result-counter').textContent = `${currentResultIndex + 1} / ${results.length}`;
+        list.querySelector('.is-active')?.classList.remove('is-active');
+        row.classList.add('is-active');
+        row.scrollIntoView({ block: 'nearest' });
+    }
+
+    function selectResult(index) {
         if (!results.length) return;
         currentResultIndex = (index + results.length) % results.length;
-        renderPanel();
-        const row = getRoot()?.querySelector(`[data-result-index="${currentResultIndex}"]`);
-        row?.scrollIntoView?.({ block: 'nearest' });
-        if (jump) {
-            jumpToFloor(selectedResult());
-            closePanel();
-        }
+        revealResult();
     }
-    
+
+    async function jumpToResult(index) {
+        const result = results[index];
+        if (!result || searchSaveState.saving) return;
+        if (dirtyChanges.size && !await requestDialog({
+            title: '跳转到聊天',
+            message: '跳转会关闭工具箱，丢弃未保存的替换。确定继续吗？',
+            confirmLabel: '丢弃并跳转', danger: true,
+        })) return;
+        if (lastSearchKey !== searchKey()) return notify('查找范围已变化，请重新查找', 'warning');
+        await closePanel();
+        if (getRoot()?.hidden) jumpToFloor(result);
+    }
+
     function jumpToFloor(resultOrFloor) {
         const result = typeof resultOrFloor === 'object' ? resultOrFloor : null;
         const floor = result ? result.id : resultOrFloor;
@@ -209,11 +249,13 @@ export function createSearchExportModule(deps) {
     
     
     async function refreshChangedRows(entries) {
+        const key = chatKey();
         const rawIndexes = [...new Set(entries.map(entry => entry.rawIndex))];
         const textIndexes = new Set(entries.filter(entry => entry.field === 'mes').map(entry => entry.rawIndex));
         const identityIndexes = new Set(entries.filter(entry => entry.field !== 'mes').map(entry => entry.rawIndex));
         const total = rawIndexes.length;
         for (let start = 0; start < total; start += 20) {
+            if (key !== chatKey()) return;
             const chunk = rawIndexes.slice(start, start + 20);
             for (const rawIndex of chunk) {
                 if (textIndexes.has(rawIndex)) {
@@ -239,21 +281,33 @@ export function createSearchExportModule(deps) {
         return new Set([...dirtyChanges.values()].map(entry => entry.rawIndex)).size;
     }
     
-    function actualFieldValue(rawIndex, field) {
-        const message = getChat()[rawIndex];
-        return field === 'force_avatar' ? message?.force_avatar : field === 'name' ? String(message?.name ?? '') : messageText(message);
+    function actualFieldValue(message, field) {
+        return field === 'force_avatar' ? message.force_avatar : field === 'name' ? String(message.name ?? '') : messageText(message);
     }
-    
-    function stageValue(rawIndex, field, value) {
-        const key = dirtyKey(rawIndex, field);
-        const existing = dirtyChanges.get(key);
-        const before = existing ? existing.before : actualFieldValue(rawIndex, field);
-        if (value === before) dirtyChanges.delete(key);
-        else dirtyChanges.set(key, { rawIndex, field, before, after: value, chatKey: chatKey(), message: getChat()[rawIndex] });
+
+    function stageEntries(entries, label) {
+        const key = chatKey();
+        const chat = getChat();
+        if ([...dirtyChanges.values()].some(entry => entry.chatKey !== key || chat[entry.rawIndex] !== entry.message)) {
+            notify('聊天或楼层已变化，请关闭工具箱后重新操作', 'warning');
+            return false;
+        }
+        for (const entry of entries) {
+            const { rawIndex, field, after } = entry;
+            const message = chat[rawIndex];
+            const id = dirtyKey(rawIndex, field);
+            const existing = dirtyChanges.get(id);
+            const before = existing ? existing.before : actualFieldValue(message, field);
+            if (before === after) dirtyChanges.delete(id);
+            else dirtyChanges.set(id, { rawIndex, field, before, after, chatKey: key, message });
+            entry.message = message;
+        }
+        lastUndo = label ? { entries, label, staged: true, chatKey: key } : null;
+        return true;
     }
-    
-    function rememberUndo(entries, label, saved = false) {
-        lastUndo = { entries, label, saved, chatKey: chatKey() };
+
+    function rememberUndo(entries, label) {
+        lastUndo = { entries, label, chatKey: entries[0].chatKey ?? chatKey() };
     }
 
     function writeChatField(message, field, value) {
@@ -262,15 +316,14 @@ export function createSearchExportModule(deps) {
         else message[field] = value;
     }
 
-    async function restoreChatEntries(chat, entries) {
-        entries.forEach((entry) => {
-            const message = chat[entry.rawIndex];
-            if (!message) return;
-            writeChatField(message, entry.field, entry.before);
-        });
-        await refreshChangedRows(entries);
+    function revertChatWrites(entries, from, to) {
+        for (const entry of entries) {
+            if (actualFieldValue(entry.message, entry.field) === entry[from]) {
+                writeChatField(entry.message, entry.field, entry[to]);
+            }
+        }
     }
-    
+
     async function undoLast() {
         if (searchSaveState.saving) return notify('聊天正在保存，请完成后再撤销', 'info');
         if (!lastUndo?.entries?.length) {
@@ -279,53 +332,55 @@ export function createSearchExportModule(deps) {
         }
         const backup = lastUndo;
         if (backup.chatKey !== chatKey()) return notify('请回到原聊天再撤销这次修改', 'warning');
-        if (backup.entries.some(entry => entry.message && getChat()[entry.rawIndex] !== entry.message)) return notify('消息顺序已变化，不能撤销到其他楼层', 'warning');
+        const chat = getChat();
+        if (backup.entries.some(entry => entry.message && chat[entry.rawIndex] !== entry.message)) return notify('消息顺序已变化，不能撤销到其他楼层', 'warning');
         if (backup.staged) {
-            backup.entries.forEach((entry) => stageValue(entry.rawIndex, entry.field, entry.before));
-            lastUndo = null;
+            if (!stageEntries(backup.entries.map(entry => ({ ...entry, after: entry.before })))) return;
             executeSearch({ preserveIndex: true, silent: true });
             notify(`已撤销暂存操作：${backup.label}`, 'success');
             return;
         }
-        const chat = getChat();
-        await restoreChatEntries(chat, backup.entries);
-        const saved = backup.saved ? await saveChat() : true;
-        lastUndo = null;
-        renderPanel();
-        notify(saved ? `已撤销：${backup.label}${backup.saved ? '，并已保存' : '（尚未保存）'}` : '已撤销，但没有找到自动保存接口，请手动保存', saved ? 'success' : 'warning');
+        if (backup.entries.some(entry => actualFieldValue(chat[entry.rawIndex], entry.field) !== entry.after)) {
+            return notify('楼层在保存后已被修改，不能撤销覆盖新内容', 'warning');
+        }
+        searchSaveState.saving = true;
+        try {
+            for (const entry of backup.entries) writeChatField(entry.message, entry.field, entry.before);
+            if (!(await saveChat())) throw new Error('撤销保存失败，请重试');
+            lastUndo = null;
+            if (backup.chatKey === chatKey()) await refreshChangedRows(backup.entries);
+            notify(`已撤销并保存：${backup.label}`, 'success');
+        } catch (error) {
+            if (lastUndo === backup) revertChatWrites(backup.entries, 'before', 'after');
+            notify(error.message, 'error');
+        } finally {
+            searchSaveState.saving = false;
+            executeSearch({ preserveIndex: true, silent: true });
+        }
     }
-    
+
+    function replacementValue() {
+        return ui.regex ? ui.replacement : () => ui.replacement;
+    }
+
     function resultReplacement(result, value) {
         if (lastSearchKey !== searchKey() || value !== result.scanned) throw new Error('查找范围或正文已变化，请重新查找');
         const pattern = searchPattern();
         const once = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, '') + 'y');
         once.lastIndex = result.start - result.lo;
         const segment = value.slice(result.lo, result.hi);
-        const next = value.slice(0, result.lo) + segment.replace(once, ui.regex ? ui.replacement : () => ui.replacement) + value.slice(result.hi);
-        return result.scope === 'mes' && !searchTagName() ? normalizeBlankLines(next) : next;
+        return value.slice(0, result.lo) + segment.replace(once, replacementValue()) + value.slice(result.hi);
     }
-    
-    function selectNextAfterReplacement(previous) {
-        if (!results.length) {
-            currentResultIndex = -1;
-            renderPanel();
-            return;
-        }
-        // 如果替换文本本身仍命中查询，跳过这个仍存在的命中；否则允许后续命中因文本变短而落到相同 start。
-        const sameMatch = results.findIndex((item) => item.rawIndex === previous.rawIndex && item.start === previous.start && item.match === previous.match);
-        let next;
-        if (sameMatch >= 0) {
-            next = sameMatch + 1 < results.length ? sameMatch + 1 : 0;
-        } else {
-            next = results.findIndex((item) => item.rawIndex > previous.rawIndex || (item.rawIndex === previous.rawIndex && item.start >= previous.start));
-            if (next < 0) next = 0;
-        }
-        currentResultIndex = next < 0 ? 0 : next;
-        renderPanel();
-        const row = getRoot()?.querySelector(`[data-result-index="${currentResultIndex}"]`);
-        row?.scrollIntoView?.({ block: 'nearest' });
+
+    function nextReplacementIndex(previous) {
+        const next = results.findIndex(item => item.rawIndex > previous.rawIndex
+            || (item.rawIndex === previous.rawIndex && item.start >= previous.start));
+        if (next < 0) return 0;
+        const hit = results[next];
+        const same = hit.rawIndex === previous.rawIndex && hit.start === previous.start && hit.match === previous.match;
+        return same ? (next + 1) % results.length : next;
     }
-    
+
     function replaceCurrent() {
         if (ui.scope === 'json') return notify('完整消息 JSON 仅用于查找，不能直接替换', 'warning');
         const result = selectedResult();
@@ -336,11 +391,8 @@ export function createSearchExportModule(deps) {
             const before = fieldValue(chatRow(message, result.rawIndex), result.scope);
             const next = resultReplacement(result, before);
             if (next === before) return notify('替换后内容没有变化', 'info');
-            stageValue(result.rawIndex, result.scope, next);
-            rememberUndo([{ rawIndex: result.rawIndex, field: result.scope, before }], `替换楼层 #${result.id}`);
-            lastUndo.staged = true;
-            executeSearch({ preserveIndex: false, silent: true });
-            selectNextAfterReplacement(result);
+            if (!stageEntries([{ rawIndex: result.rawIndex, field: result.scope, before, after: next }], `替换楼层 #${result.id}`)) return;
+            executeSearch({ replaced: result, silent: true });
             notify(`已暂存并定位到下一处；聊天界面尚未改动，当前 ${pendingMessageCount()} 条待保存`, 'success');
         } catch (error) {
             notify(error.message, 'error');
@@ -363,56 +415,39 @@ export function createSearchExportModule(deps) {
     function replaceAllNow() {
         try {
             const re = searchPattern();
-            const tag = searchTagName();
-            const changed = [];
-            for (const row of iterateRows()) {
-                const current = fieldValue(row, ui.scope);
-                if (!current) continue;
-                const replaced = rewriteRanges(current, tag, segment => segment.replace(re, ui.regex || !tag ? ui.replacement : () => ui.replacement));
-                if (replaced === current) continue;
-                const next = ui.scope === 'mes' && !tag ? normalizeBlankLines(replaced) : replaced;
-                if (next === current) continue;
-                changed.push({ rawIndex: row.rawIndex, field: ui.scope, before: current });
-                stageValue(row.rawIndex, ui.scope, next);
-            }
-            if (!changed.length) return notify('替换后内容没有变化', 'info');
-            rememberUndo(changed, `整体替换 ${changed.length} 条消息`);
-            lastUndo.staged = true;
-            executeSearch({ preserveIndex: true, silent: true });
-            notify(`已暂存 ${changed.length} 条消息；聊天界面尚未改动，确认后点击“保存修改”`, 'success');
+            const replacement = replacementValue();
+            stageTextChanges(segment => segment.replace(re, replacement), '整体替换');
         } catch (error) {
             notify(error.message, 'error');
         }
     }
-    
-    function stageBlankLineCleanup() {
+
+    function stageTextChanges(transform, label) {
         let tag;
         try { tag = searchTagName(); } catch (error) { return notify(error.message, 'warning'); }
         const changed = [];
         for (const row of iterateRows()) {
-            const current = fieldValue(row, 'mes');
-            const next = rewriteRanges(current, tag, collapseExtraBlankLines);
-            if (next === current) continue;
-            changed.push({ rawIndex: row.rawIndex, field: 'mes', before: current });
-            stageValue(row.rawIndex, 'mes', next);
+            const before = fieldValue(row, 'mes');
+            const after = rewriteRanges(before, tag, transform);
+            if (after !== before) changed.push({ rawIndex: row.rawIndex, field: 'mes', before, after });
         }
-        if (!changed.length) return notify('当前聊天没有三个及以上的连续换行', 'info');
-        rememberUndo(changed, `去除多余空行 ${changed.length} 条消息`);
-        lastUndo.staged = true;
-        if (ui.scope === 'mes' && ui.query.trim()) executeSearch({ preserveIndex: true, silent: true });
+        if (!changed.length) return notify('没有需要修改的内容', 'info');
+        if (!stageEntries(changed, `${label} ${changed.length} 条消息`)) return;
+        if (ui.query.trim()) executeSearch({ preserveIndex: true, silent: true });
         else renderPanel();
-        notify(`已把 ${changed.length} 条消息中的多余空行暂存为一个空行；确认后点击“保存修改”`, 'success');
+        notify(`已暂存 ${changed.length} 条消息，点击“保存修改”写入聊天`, 'success');
     }
-    
+
     async function saveSearchChanges() {
         if (!dirtyChanges.size) return notify('当前没有需要保存的修改', 'info');
         if (searchSaveState.saving) return;
-        const entries = Array.from(dirtyChanges.values()).map((entry) => ({ ...entry, normalize: false }));
+        const entries = [...dirtyChanges.values()];
+        const key = chatKey();
         const chat = getChat();
         for (const entry of entries) {
-            if (entry.chatKey !== chatKey()) return notify('当前聊天已经切换。为避免写错文件，本次暂存没有保存', 'error');
+            if (entry.chatKey !== key) return notify('当前聊天已经切换。为避免写错文件，本次暂存没有保存', 'error');
             if (!chat[entry.rawIndex] || chat[entry.rawIndex] !== entry.message) return notify(`楼层索引 ${entry.rawIndex} 已变化，请重新暂存修改`, 'error');
-            if (actualFieldValue(entry.rawIndex, entry.field) !== entry.before) {
+            if (actualFieldValue(entry.message, entry.field) !== entry.before) {
                 return notify(`有楼层在暂存后发生了变化。为避免覆盖新内容，本次没有保存，请重新查找`, 'error');
             }
         }
@@ -433,16 +468,17 @@ export function createSearchExportModule(deps) {
             if (!saved) throw new Error('酒馆没有返回可用的保存结果');
             searchSaveState.phase = '正在快速核验保存结果（最多 1.5 秒）…';
             updateSearchSaveStatus();
-            const verified = await verifySavedEntries(entries, { timeoutMs: 1500 });
+            const verified = key === chatKey() ? await verifySavedEntries(entries, { timeoutMs: 1500 }) : null;
             if (verified === false) throw new Error('聊天文件回读结果与暂存稿不一致，可能是酒馆保存超时');
             const count = new Set(entries.map(entry => entry.rawIndex)).size;
             dirtyChanges.clear();
-            rememberUndo(entries, `保存 ${count} 条修改`, true);
-            await refreshChangedRows(entries);
+            rememberUndo(entries, `保存 ${count} 条修改`);
+            if (key === chatKey()) await refreshChangedRows(entries);
             searchSaveState.phase = '保存完成';
             notify(`已一次写入并保存 ${count} 条修改`, 'success');
         } catch (error) {
-            await restoreChatEntries(chat, entries);
+            if (!dirtyChanges.size) return notify(`聊天已保存，页面刷新失败：${error.message}`, 'warning');
+            revertChatWrites(entries, 'after', 'before');
             if (metadata && typeof metadata === 'object') metadata.tainted = previousTainted;
             notify(`保存失败，已恢复聊天内存；暂存稿仍保留：${error.message}`, 'error');
         } finally {
@@ -636,7 +672,7 @@ export function createSearchExportModule(deps) {
         }
         if (!host.JSZip) return notify('没有找到 EPUB 打包组件', 'error');
         const title = String(ui.exportFilename || currentChatName()).replace(/\.(txt|epub)$/i, '') || '聊天导出';
-        const author = host.SillyTavern?.name1 || 'SillyTavern User';
+        const author = getContext().name1 || 'SillyTavern User';
         const chapters = rows.map((row, index) => ({
             title: `第 ${index + 1} 节`,
             content: rowExportText(row).split(/\n{2,}/).filter(Boolean).map((paragraph) => `<p>${escapeXml(paragraph).replace(/\n/g, '<br/>')}</p>`).join('\n'),
@@ -690,7 +726,7 @@ export function createSearchExportModule(deps) {
             for (const [rawIndex, message] of chat.entries()) {
                 if (!isUserMessage(message) || message.is_system || message.role === 'system') continue;
                 for (const [field, after] of [['name', identity.name], ['force_avatar', identity.avatar]]) {
-                    const before = dirtyChanges.get(dirtyKey(rawIndex, field))?.after ?? actualFieldValue(rawIndex, field);
+                    const before = dirtyChanges.get(dirtyKey(rawIndex, field))?.after ?? actualFieldValue(message, field);
                     if (before !== after) changed.push({ rawIndex, field, before, after, message });
                 }
             }
@@ -706,9 +742,7 @@ export function createSearchExportModule(deps) {
             if (key !== chatKey() || chat !== getChat() || current.name !== identity.name || current.avatar !== identity.avatar
                 || changed.some(entry => chat[entry.rawIndex] !== entry.message)) throw new Error('聊天或当前用户已变化，请重新确认');
             if (searchSaveState.saving) throw new Error('聊天正在保存，请完成后再操作');
-            changed.forEach(entry => stageValue(entry.rawIndex, entry.field, entry.after));
-            rememberUndo(changed, `更新 ${count} 条用户消息的名称与头像`);
-            lastUndo.staged = true;
+            if (!stageEntries(changed, `更新 ${count} 条用户消息的名称与头像`)) return;
             ui.scope = 'mes';
             results = [];
             currentResultIndex = -1;
@@ -721,16 +755,24 @@ export function createSearchExportModule(deps) {
         }
     }
     
+    function renderResultRows(start) {
+        return results.slice(start, resultLimit).map((result, offset) => {
+            const index = start + offset;
+            const preview = previewFor(result.scanned.slice(result.lo, result.hi), result.start - result.lo, result.match.length);
+            return `<button type="button" class="ctb-result-row${index === currentResultIndex ? ' is-active' : ''}" data-action="jump-result" data-result-index="${index}">
+                    <span class="ctb-result-meta"><span>${escapeHTML(result.name)}</span><span>#${escapeHTML(result.id)}${result.occurrence > 1 ? ` · 第 ${result.occurrence} 处` : ''}</span></span>
+                    <span class="ctb-result-text"><span class="ctb-result-before">${escapeHTML(preview.before)}</span><mark>${escapeHTML(preview.match || '∅')}</mark><span class="ctb-result-after">${escapeHTML(preview.after)}</span></span>
+                </button>`;
+        }).join('');
+    }
+
     function renderSearchTab() {
         const bookmarkRows = currentBookmarks();
         const pendingCount = pendingMessageCount();
         const list = results.length ? `
             <div class="ctb-results" id="ctb-results" data-ctb-scroll-key="search-results">
-                <div class="ctb-results-title">找到 ${results.length}${results.length >= MAX_RESULTS ? '+' : ''} 条结果（点击跳转）</div>
-                ${results.map((result, index) => `<button type="button" class="ctb-result-row${index === currentResultIndex ? ' is-active' : ''}" data-action="jump-result" data-result-index="${index}">
-                    <span class="ctb-result-meta"><span>${escapeHTML(result.name)}</span><span>#${escapeHTML(result.id)}${result.occurrence > 1 ? ` · 第 ${result.occurrence} 处` : ''}</span></span>
-                    <span class="ctb-result-text"><span class="ctb-result-before">${escapeHTML(result.preview.before)}</span><mark>${escapeHTML(result.preview.match || '∅')}</mark><span class="ctb-result-after">${escapeHTML(result.preview.after)}</span></span>
-                </button>`).join('')}
+                <div class="ctb-results-title">${results.length >= MAX_RESULTS ? '仅显示前' : '找到'} ${results.length} 条结果（点击跳转）</div>
+                ${renderResultRows(0)}
             </div>` : `<div class="ctb-results ctb-results-empty">${ui.query.trim() ? '没有找到匹配内容。' : '输入内容后点击“查找”，结果会显示在这里。'}</div>`;
         const canReplace = ui.scope !== 'json';
         return `
@@ -830,6 +872,7 @@ ${canReplace ? `<div class="ctb-inline ctb-replace-row"><input class="ctb-input"
     }
 
     async function handleAction(action, data = {}) {
+        if (searchSaveState.saving) return true;
         switch (action) {
             case 'sync-current-user': await stageCurrentUser(); return true;
             case 'jump-floor': jumpToFloor(ui.floor); return true;
@@ -839,11 +882,11 @@ ${canReplace ? `<div class="ctb-inline ctb-replace-row"><input class="ctb-input"
             case 'jump-bookmark': jumpToFloor(data.floor); return true;
             case 'remove-bookmark': removeBookmark(Number(data.bookmarkIndex)); return true;
             case 'set-scope': ui.scope = data.scope; results = []; currentResultIndex = -1; renderPanel(); return true;
-            case 'remove-extra-blank-lines': stageBlankLineCleanup(); return true;
+            case 'remove-extra-blank-lines': stageTextChanges(collapseExtraBlankLines, '去除多余空行'); return true;
             case 'find': executeSearch(); return true;
-            case 'previous-result': selectResult(currentResultIndex - 1, false); return true;
-            case 'next-result': selectResult(currentResultIndex + 1, false); return true;
-            case 'jump-result': selectResult(Number(data.resultIndex), true); return true;
+            case 'previous-result': selectResult(currentResultIndex - 1); return true;
+            case 'next-result': selectResult(currentResultIndex + 1); return true;
+            case 'jump-result': await jumpToResult(Number(data.resultIndex)); return true;
             case 'replace-current': replaceCurrent(); return true;
             case 'replace-all': await replaceAll(); return true;
             case 'save-search-changes': await saveSearchChanges(); return true;
@@ -865,18 +908,20 @@ ${canReplace ? `<div class="ctb-inline ctb-replace-row"><input class="ctb-input"
 
     function onPanelClosed() {
         dirtyChanges.clear();
+        lastSearchKey = '';
+        resultLimit = resultBatchSize;
         results = [];
         currentResultIndex = -1;
         if (lastUndo?.staged) lastUndo = null;
     }
 
     return {
-        renderSearchTab,
-        renderExportTab,
+        renderTab: tab => tab === 'export' ? renderExportTab() : renderSearchTab(),
         handleInput,
         handleChange,
         handleAction,
         handleKeydown,
+        handleScroll,
         rememberUndo,
         isSaving: () => searchSaveState.saving,
         onPanelClosed,
