@@ -133,12 +133,12 @@ export function createWorldbookModule(deps) {
         const cached = name === worldbookBook ? worldbookEntries : worldbookPendingDocuments.get(name)?.records;
         const records = cached ?? worldbookRecords(await loadWorldInfoDocument(name));
         return sortWorldbookRecords(records).map(record => ({
-            uid: record.uid, label: worldbookRecordLabel(record), enabled: !record.raw.disable,
+            uid: record.uid, raw: record.raw, label: worldbookRecordLabel(record), enabled: !record.raw.disable,
         }));
     }, () => {
         worldbookSimulation = null;
         renderPanel();
-    }, sortWorldbookRecords);
+    }, sortWorldbookRecords, scanWorldbook);
 
     function currentCharacterWorldBookName() {
         const card = currentCharacterCard();
@@ -1116,6 +1116,16 @@ export function createWorldbookModule(deps) {
             renderPanel();
             return;
         }
+        const simulation = { book: worldbookBook };
+        worldbookSimulation = simulation;
+        const result = await scanWorldbook(currentWorldbookView(), selected, () => worldbookSimulation === simulation);
+        if (!result || worldbookSimulation !== simulation) return;
+        Object.assign(simulation, result);
+        renderPanel();
+        if (result.templateFailures) notify(`${result.templateFailures} 个条目的 EJS 解析失败，字数已按原文统计`, 'warning');
+    }
+
+    async function scanWorldbook(ordered, selected, isCurrent) {
         const chat = getChat();
         const start = Math.max(0, chat.length - 2);
         const floors = chat.slice(start).map((message, index) => ({
@@ -1126,7 +1136,7 @@ export function createWorldbookModule(deps) {
         const foldedText = scanText.toLocaleLowerCase();
         const triggered = [];
         let scanned = 0;
-        for (const record of currentWorldbookView()) {
+        for (const record of ordered) {
             const raw = record.raw || {};
             if (selected ? !selected.has(record.uid) : raw.disable) continue;
             scanned += 1;
@@ -1156,8 +1166,6 @@ export function createWorldbookModule(deps) {
             }
             triggered.push({ uid: record.uid, label: worldbookRecordLabel(record), reason: details.join('；'), raw });
         }
-        const simulation = { book: worldbookBook, floors: floors.map((floor) => floor.id), scanned };
-        worldbookSimulation = simulation;
         const templateState = {};
         let templateFailures = 0;
         for (let index = 0; index < triggered.length; index += 1) {
@@ -1175,13 +1183,11 @@ export function createWorldbookModule(deps) {
                 templateFailures += 1;
                 console.warn('[聊天工具箱] 世界书模拟 EJS 解析失败', error);
             }
-            if (worldbookSimulation !== simulation) return;
+            if (!isCurrent()) return;
             delete item.raw;
         }
         const totalCharacters = triggered.reduce((sum, item) => sum + item.characters, 0);
-        Object.assign(simulation, { triggered, totalCharacters });
-        renderPanel();
-        if (templateFailures) notify(`${templateFailures} 个条目的 EJS 解析失败，字数已按原文统计`, 'warning');
+        return { floors: floors.map(floor => floor.id), scanned, triggered, totalCharacters, templateFailures };
     }
 
     function simulationContent(item) {

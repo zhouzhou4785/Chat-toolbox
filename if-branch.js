@@ -7,6 +7,7 @@ export function createIfBranchModule(deps) {
         doc,
         getSettings,
         getContext,
+        isHostGenerationBusy,
         getChat,
         currentCharacterCard,
         currentChatName,
@@ -108,10 +109,6 @@ export function createIfBranchModule(deps) {
         };
     }
     
-    function isHostGenerationBusy() {
-        return getContext().isGenerating();
-    }
-
     function branchWait(milliseconds) {
         return new Promise((resolve) => host.setTimeout(resolve, milliseconds));
     }
