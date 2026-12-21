@@ -91,6 +91,9 @@
 #chat-toolbox-root .ctb-preset-filter,#chat-toolbox-root .ctb-preset-pair{margin-top:6px;}
 #chat-toolbox-root .ctb-preset-filter select{width:auto;min-width:92px;}
 #chat-toolbox-root .ctb-preset-pair button{flex:1;}
+#chat-toolbox-root .ctb-binding-setup{justify-content:space-between;color:#475569;line-height:1.6;}
+#chat-toolbox-root .ctb-binding-setup code{color:var(--ctb-accent-ink);background:var(--ctb-accent-soft);padding:1px 3px;}
+#chat-toolbox-root .ctb-worldbook-simulation>.ctb-worldbook-simulation-content{max-height:40dvh;overflow:auto;}
 #chat-toolbox-root .ctb-binding-status{margin-top:6px;color:var(--ctb-accent-ink);font-size:11px;}
 #chat-toolbox-root .ctb-bind-footer{flex-wrap:wrap;}
 #chat-toolbox-root .ctb-system-editor summary{font-size:12px;color:var(--ctb-accent-ink);cursor:pointer;padding:4px 0;}

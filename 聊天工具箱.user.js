@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.3.0
+// @version      1.3.1
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
@@ -14,7 +14,7 @@ import { createPostEditModule } from './post-edit.js';
 (function () {
     'use strict';
 
-    const VERSION = '1.3.0';
+    const VERSION = '1.3.1';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
@@ -59,7 +59,7 @@ import { createPostEditModule } from './post-edit.js';
         'post-edit-overview': '用于修订一个 AI 楼层的词句。生成后可以逐段审核，采用的内容才会写回聊天。',
         'post-edit-scope': '用于指定要修订的正文标签。填写 content 时，只处理 <content> 标签内的文字；留空则处理整条正文。',
         'channel-main': '选择“跟随酒馆主接口”会使用酒馆当前连接；选择自定义渠道则使用单独填写的地址、密钥和模型。',
-        'worldbook-binding': '选择全局已开启的世界书，点“选择条目”勾选本聊天要用的条目，或读取原书开关。勾选人设或家人并选 0 条表示全关；取消勾选则跟随全局。保存后仅对当前聊天生效。',
+        'worldbook-binding': '首次使用点“插入人设宏”。勾选的人设按列表顺序合并到当前用户描述，家人按世界书规则触发。已绑定但选 0 条表示全关，取消勾选则跟随全局。',
         'if-branch-scope': '先从开场词库选择一条指令建立临时 IF 支线，然后直接在酒馆主聊天中连续对话。结束时可收藏并删除整条支线、仅删除，或保留为主线。',
         'worldbook-save': '“聊天绑定”可为当前聊天选择人设和家人条目。批量编辑和书籍操作在“⋯”里。“模拟”可检查最近 2 层触发的条目并展开实际正文。“双书对比”只显示同名但内容或设置不同的条目，差异句子和设置会标深红，可编辑任一侧或完整覆盖另一侧。普通条目修改会先暂存在页面中，点击“现在保存”后写入世界书文件。',
         'preset-transfer': '用于查看、编辑、复制或移动预设中的提示词条目。所有修改先暂存在工具箱中，可点击“现在保存”一次写入；关闭工具箱时也会询问是否保存。双预设模式可进入纯差异视图，只显示同名但正文、角色或启用状态不同的条目。',

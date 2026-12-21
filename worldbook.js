@@ -138,7 +138,7 @@ export function createWorldbookModule(deps) {
     }, () => {
         worldbookSimulation = null;
         renderPanel();
-    });
+    }, sortWorldbookRecords);
 
     function currentCharacterWorldBookName() {
         const card = currentCharacterCard();
@@ -1109,6 +1109,13 @@ export function createWorldbookModule(deps) {
             return;
         }
         stageWorldbookDraft();
+        const selected = bindings.switches()?.get(worldbookBook);
+        const persona = bindings.preview(worldbookBook, worldbookEntries, selected);
+        if (persona) {
+            worldbookSimulation = { book: worldbookBook, persona };
+            renderPanel();
+            return;
+        }
         const chat = getChat();
         const start = Math.max(0, chat.length - 2);
         const floors = chat.slice(start).map((message, index) => ({
@@ -1117,7 +1124,6 @@ export function createWorldbookModule(deps) {
         }));
         const scanText = floors.map((floor) => floor.text).join('\n');
         const foldedText = scanText.toLocaleLowerCase();
-        const selected = bindings.switches()?.get(worldbookBook);
         const triggered = [];
         let scanned = 0;
         for (const record of currentWorldbookView()) {
@@ -1195,7 +1201,16 @@ export function createWorldbookModule(deps) {
     }
 
     function renderWorldbookSimulation() {
-        if (!worldbookSimulation?.triggered || worldbookSimulation.book !== worldbookBook) return '';
+        if (worldbookSimulation?.book !== worldbookBook) return '';
+        if (worldbookSimulation.persona) {
+            const { text, ready } = worldbookSimulation.persona;
+            return `<div class="ctb-worldbook-simulation">
+                <div class="ctb-worldbook-simulation-head"><strong>人设宏预览 · ${countNonWhitespaceCharacters(text)} 字</strong></div>
+                ${ready ? '' : '<div class="ctb-hint">请先在「聊天绑定」中插入人设宏。</div>'}
+                <div class="ctb-worldbook-simulation-content">${escapeHTML(text || '未选择有效正文，人设宏为空。')}</div>
+            </div>`;
+        }
+        if (!worldbookSimulation.triggered) return '';
         const floorText = worldbookSimulation.floors.length
             ? worldbookSimulation.floors.map((floor) => `#${floor}`).join('、')
             : '无聊天内容';
