@@ -754,10 +754,10 @@ export function createPostEditModule(deps) {
                 <div class="ctb-section-title">生成渠道 ${infoButton('channel-main')}</div>
                 ${renderChannelSettings()}
             </section>
-            <section class="ctb-section">
-                <div class="ctb-section-title">内置 system 提示词 ${infoButton('system-cache')}</div>
+            <details class="ctb-section ctb-system-editor">
+                <summary>内置 system 提示词</summary>
                 <textarea class="ctb-input ctb-textarea ctb-system-prompt" id="ctb-post-edit-system" placeholder="控制模型输出格式和修改边界">${escapeHTML(typeof config.systemPrompt === 'string' ? config.systemPrompt : defaultPostEditSystemPrompt())}</textarea>
-            </section>
+            </details>
             <section class="ctb-section">
                 <div class="ctb-section-title">用户修改规则</div>
                 <div class="ctb-inline ctb-preset-row"><select class="ctb-input" id="ctb-post-edit-preset">${presetOptions}</select><input class="ctb-input" id="ctb-post-edit-preset-name" placeholder="预设名称" value="${escapeHTML(config.presetName || '')}"><button type="button" class="ctb-button" data-action="save-post-preset">保存预设</button><button type="button" class="ctb-button ctb-danger" data-action="delete-post-preset"${config.selectedPresetId ? '' : ' disabled'}>删除</button></div>
@@ -767,7 +767,7 @@ export function createPostEditModule(deps) {
                 <div class="ctb-inline ctb-post-actions">
                     <button type="button" class="ctb-button" data-action="preview-post-edit-prompt"><i class="fa-solid fa-eye"></i> 预览发送内容</button>
                     <button type="button" class="ctb-button ctb-primary" data-action="run-post-edit" ${draft && !postEditLoading ? '' : 'disabled'}>${postEditLoading ? '修改中…' : '调用 API 修改'}</button>
-                    <button type="button" class="ctb-button" data-action="clear-post-edit" ${draft ? '' : 'disabled'}>清空预览</button>
+                    <button type="button" class="ctb-button" data-action="clear-post-edit" ${draft ? '' : 'hidden'}>清空预览</button>
                 </div>
             </section>
             ${postEditPromptPreview ? `<section class="ctb-section ctb-prompt-preview"><div class="ctb-section-title"><span>实际发送预览 · 总字数 ${postEditPromptPreview.characters}</span><button type="button" class="ctb-review-expand" data-action="close-post-edit-preview" title="关闭预览" aria-label="关闭预览">×</button></div><pre>${escapeHTML(postEditPromptPreview.text)}</pre></section>` : ''}

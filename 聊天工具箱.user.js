@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.2.19
+// @version      1.3.0
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
@@ -14,7 +14,7 @@ import { createPostEditModule } from './post-edit.js';
 (function () {
     'use strict';
 
-    const VERSION = '1.2.19';
+    const VERSION = '1.3.0';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
@@ -59,9 +59,9 @@ import { createPostEditModule } from './post-edit.js';
         'post-edit-overview': '用于修订一个 AI 楼层的词句。生成后可以逐段审核，采用的内容才会写回聊天。',
         'post-edit-scope': '用于指定要修订的正文标签。填写 content 时，只处理 <content> 标签内的文字；留空则处理整条正文。',
         'channel-main': '选择“跟随酒馆主接口”会使用酒馆当前连接；选择自定义渠道则使用单独填写的地址、密钥和模型。',
-        'system-cache': '用于填写模型的身份、写作要求和输出格式。留空时使用默认提示词。',
+        'worldbook-binding': '选择全局已开启的世界书，点“选择条目”勾选本聊天要用的条目，或读取原书开关。勾选人设或家人并选 0 条表示全关；取消勾选则跟随全局。保存后仅对当前聊天生效。',
         'if-branch-scope': '先从开场词库选择一条指令建立临时 IF 支线，然后直接在酒馆主聊天中连续对话。结束时可收藏并删除整条支线、仅删除，或保留为主线。',
-        'worldbook-save': '进入世界书管理时会优先打开当前角色卡绑定的世界书；“模拟”可检查最近 2 层触发的条目并展开实际正文。“双书对比”只显示同名但内容或设置不同的条目，差异句子和设置会标深红，可编辑任一侧或完整覆盖另一侧。普通条目修改会先暂存在页面中，点击“现在保存”后写入世界书文件。',
+        'worldbook-save': '“聊天绑定”可为当前聊天选择人设和家人条目。批量编辑和书籍操作在“⋯”里。“模拟”可检查最近 2 层触发的条目并展开实际正文。“双书对比”只显示同名但内容或设置不同的条目，差异句子和设置会标深红，可编辑任一侧或完整覆盖另一侧。普通条目修改会先暂存在页面中，点击“现在保存”后写入世界书文件。',
         'preset-transfer': '用于查看、编辑、复制或移动预设中的提示词条目。所有修改先暂存在工具箱中，可点击“现在保存”一次写入；关闭工具箱时也会询问是否保存。双预设模式可进入纯差异视图，只显示同名但正文、角色或启用状态不同的条目。',
     });
 
@@ -184,6 +184,7 @@ import { createPostEditModule } from './post-edit.js';
                 .filter(Boolean);
             const validChannel = (id) => id === 'main' || next.ai.channels.some((channel) => channel.id === id);
             const postChannelId = String(stored.postEdit?.channelId || 'main');
+            next.bindingBooks = stored.bindingBooks;
             next.postEdit.channelId = validChannel(postChannelId) ? postChannelId : 'main';
             next.postEdit.systemPrompt = typeof stored.postEdit?.systemPrompt === 'string' ? stored.postEdit.systemPrompt : next.postEdit.systemPrompt;
             next.postEdit.rules = typeof stored.postEdit?.rules === 'string' ? stored.postEdit.rules : '';
@@ -207,6 +208,7 @@ import { createPostEditModule } from './post-edit.js';
             context.extensionSettings[STORAGE_KEY] = {
                 ai: { channels: settings.ai.channels.map(normalizeSavedChannel).filter(Boolean) },
                 postEdit: { channelId, systemPrompt, rules, presets: deepClone(presets) },
+                bindingBooks: settings.bindingBooks,
                 ifBranch: saveLibrary || !stored.ifBranch ? deepClone(settings.ifBranch) : stored.ifBranch,
             };
             context.saveSettingsDebounced();
@@ -589,6 +591,7 @@ import { createPostEditModule } from './post-edit.js';
             if (typeof worldbookDecision === 'function') worldbookDecision();
             if (typeof presetDecision === 'function') presetDecision();
             searchExport.onPanelClosed();
+            worldbook.onPanelClosed();
             infoMessage = null;
             transientNotice = null;
             cancelPendingDialog();
@@ -712,6 +715,9 @@ import { createPostEditModule } from './post-edit.js';
 
     const worldbook = createWorldbookModule({
         host,
+        getSettings: () => settings,
+        saveSettings,
+        saveChat,
         getContext,
         getChat,
         chatKey,
@@ -851,6 +857,11 @@ import { createPostEditModule } from './post-edit.js';
                 resolvePendingDialog(0);
                 return;
             }
+            if (event.key === 'Enter' && !event.isComposing) {
+                const id = event.target.id;
+                if (id === 'ctb-worldbook-search') return worldbook.handleAction('filter-worldbook');
+                if (id === 'ctb-preset-transfer-search') return presetTransfer.handleAction('filter-preset-transfer');
+            }
             searchExport.handleKeydown(event);
         });
         root.addEventListener('click', (event) => {
@@ -873,6 +884,13 @@ import { createPostEditModule } from './post-edit.js';
     function handleAction(action, data, button) {
         switch (action) {
             case 'close': return closePanel();
+            case 'toggle-extra': {
+                const target = button.hasAttribute('aria-controls')
+                    ? doc.getElementById(button.getAttribute('aria-controls')) : button.nextElementSibling;
+                target.hidden = !target.hidden;
+                button.setAttribute('aria-expanded', String(!target.hidden));
+                return;
+            }
             case 'toggle-ui-theme':
                 settings.uiTheme = settings.uiTheme === 'green' ? 'blue' : 'green';
                 return renderPanel();
@@ -979,6 +997,7 @@ import { createPostEditModule } from './post-edit.js';
         }
         commandHandler = null;
         ifBranch.destroy();
+        worldbook.destroy();
         doc.getElementById(ROOT_ID)?.remove();
         doc.getElementById(ENTRY_ID)?.remove();
         doc.getElementById(SETTINGS_ID)?.remove();
@@ -994,6 +1013,7 @@ import { createPostEditModule } from './post-edit.js';
         mountControls();
         registerSlashCommand();
         ifBranch.bindEvents();
+        worldbook.bindEvents();
         host.addEventListener('pagehide', destroy, { once: true });
         host.addEventListener('keydown', ifBranch.handleGlobalKeydown, true);
         host[INSTANCE_KEY] = destroy;

@@ -508,7 +508,7 @@ export function createIfBranchModule(deps) {
             <label class="ctb-field">名称<input class="ctb-input" id="ctb-if-prompt-name" value="${escapeHTML(draft.name || '')}" placeholder="例如：角色做了另一个选择"></label>
             <label class="ctb-field">标签<input class="ctb-input" id="ctb-if-prompt-tags" value="${escapeHTML(draft.tags || '')}" placeholder="例如 if, 日常, 轻松"></label>
             <label class="ctb-field">发送给酒馆的 user 指令<textarea class="ctb-input ctb-textarea ctb-if-prompt-content" id="ctb-if-prompt-content" placeholder="完整写出这条 IF 支线的开场要求">${escapeHTML(draft.content || '')}</textarea></label>
-            <div class="ctb-inline ctb-if-editor-actions"><button type="button" class="ctb-button ctb-primary" data-action="save-if-prompt">保存</button><button type="button" class="ctb-button" data-action="cancel-if-prompt">取消</button></div>
+            <div class="ctb-inline ctb-if-editor-actions"><button type="button" class="ctb-button ctb-primary" data-action="save-if-prompt">保存</button><button type="button" class="ctb-button" data-action="cancel-if-prompt">取消</button>${editor.isNew ? '' : `<button type="button" class="ctb-button ctb-danger" data-action="delete-if-prompt" data-if-prompt-id="${escapeHTML(draft.id)}">删除</button>`}</div>
         </section>`;
     }
     
@@ -530,27 +530,28 @@ export function createIfBranchModule(deps) {
     }
     
     function renderIfPrompts() {
+        if (ifPromptEditor) return renderIfPromptEditor();
         const active = Boolean(ifBranchMetadata());
         const rows = ifPrompts().map((prompt) => `<article class="ctb-if-prompt-card">
             <div class="ctb-if-card-head"><div><strong>${escapeHTML(prompt.name)}</strong>${prompt.tags ? `<small>${escapeHTML(prompt.tags)}</small>` : ''}</div><span>${countNonWhitespaceCharacters(prompt.content)} 字</span></div>
             <p>${escapeHTML(prompt.content)}</p>
-            <div class="ctb-inline ctb-if-card-actions"><button type="button" class="ctb-button ctb-primary" data-action="start-if-branch" data-if-prompt-id="${escapeHTML(prompt.id)}"${active || ifBranchStarting ? ' disabled' : ''}>${ifBranchStarting ? '<i class="fa-solid fa-spinner fa-spin"></i> 正在开始…' : '开始支线'}</button><button type="button" class="ctb-button" data-action="fill-if-prompt" data-if-prompt-id="${escapeHTML(prompt.id)}">填入聊天框</button><button type="button" class="ctb-button" data-action="edit-if-prompt" data-if-prompt-id="${escapeHTML(prompt.id)}">编辑</button><button type="button" class="ctb-button ctb-danger" data-action="delete-if-prompt" data-if-prompt-id="${escapeHTML(prompt.id)}">删除</button></div>
+            <div class="ctb-inline ctb-if-card-actions"><button type="button" class="ctb-button ctb-primary" data-action="start-if-branch" data-if-prompt-id="${escapeHTML(prompt.id)}"${active || ifBranchStarting ? ' disabled' : ''}>${ifBranchStarting ? '<i class="fa-solid fa-spinner fa-spin"></i> 正在开始…' : '开始支线'}</button><button type="button" class="ctb-button" data-action="fill-if-prompt" data-if-prompt-id="${escapeHTML(prompt.id)}">填入聊天框</button><button type="button" class="ctb-button" data-action="edit-if-prompt" data-if-prompt-id="${escapeHTML(prompt.id)}">编辑</button></div>
         </article>`).join('');
-        return `${renderIfPromptEditor()}<section class="ctb-section"><div class="ctb-section-title"><span>IF 开场词库</span><button type="button" class="ctb-button ctb-primary" data-action="new-if-prompt"><i class="fa-solid fa-plus"></i> 新建</button></div><div class="ctb-if-list">${rows || '<div class="ctb-results ctb-results-empty">还没有开场词。先新建一条完整的 user 指令。</div>'}</div></section>`;
+        return `<section class="ctb-section"><div class="ctb-if-list">${rows || '<div class="ctb-results ctb-results-empty">还没有开场词。先新建一条完整的 user 指令。</div>'}</div></section>`;
     }
     
     function renderIfFavorites() {
         const rows = ifFavorites().map((favorite) => {
             const date = favorite.createdAt ? new Date(favorite.createdAt).toLocaleString() : '';
-            return `<article class="ctb-if-favorite-card"><div class="ctb-if-card-head"><div><strong>${escapeHTML(favorite.title)}</strong><small>${escapeHTML([favorite.character, favorite.chat, date].filter(Boolean).join(' · '))}</small></div><span>${favorite.messages.length} 层 · ${ifFavoriteCharacters(favorite)} 字</span></div>${favorite.tags ? `<div class="ctb-if-tags">${escapeHTML(favorite.tags)}</div>` : ''}<div class="ctb-inline ctb-if-card-actions"><button type="button" class="ctb-button ctb-primary" data-action="open-if-favorite" data-if-favorite-id="${escapeHTML(favorite.id)}">阅读</button><button type="button" class="ctb-button" data-action="copy-if-favorite" data-if-favorite-id="${escapeHTML(favorite.id)}">复制</button><button type="button" class="ctb-button" data-action="export-if-favorite" data-if-favorite-id="${escapeHTML(favorite.id)}">导出 TXT</button><button type="button" class="ctb-button" data-action="rename-if-favorite" data-if-favorite-id="${escapeHTML(favorite.id)}">改名</button><button type="button" class="ctb-button ctb-danger" data-action="delete-if-favorite" data-if-favorite-id="${escapeHTML(favorite.id)}">删除</button></div></article>`;
+            return `<article class="ctb-if-favorite-card"><div class="ctb-if-card-head"><div><strong>${escapeHTML(favorite.title)}</strong><small>${escapeHTML([favorite.character, favorite.chat, date].filter(Boolean).join(' · '))}</small></div><span>${favorite.messages.length} 层 · ${ifFavoriteCharacters(favorite)} 字</span></div>${favorite.tags ? `<div class="ctb-if-tags">${escapeHTML(favorite.tags)}</div>` : ''}<div class="ctb-inline ctb-if-card-actions"><button type="button" class="ctb-button ctb-primary" data-action="open-if-favorite" data-if-favorite-id="${escapeHTML(favorite.id)}">阅读</button><button type="button" class="ctb-button" data-action="copy-if-favorite" data-if-favorite-id="${escapeHTML(favorite.id)}">复制</button><button type="button" class="ctb-button" data-action="export-if-favorite" data-if-favorite-id="${escapeHTML(favorite.id)}">导出 TXT</button><button type="button" class="ctb-icon-button" data-action="toggle-extra" aria-expanded="false" aria-label="更多收藏操作" title="更多收藏操作">•••</button><span class="ctb-inline" hidden><button type="button" class="ctb-button" data-action="rename-if-favorite" data-if-favorite-id="${escapeHTML(favorite.id)}">改名</button><button type="button" class="ctb-button ctb-danger" data-action="delete-if-favorite" data-if-favorite-id="${escapeHTML(favorite.id)}">删除</button></span></div></article>`;
         }).join('');
         return `<section class="ctb-section"><div class="ctb-section-title"><span>支线收藏夹</span><span>${ifFavorites().length} 条</span></div><div class="ctb-if-list">${rows || '<div class="ctb-results ctb-results-empty">还没有收藏的 IF 支线。</div>'}</div></section>`;
     }
     
     function renderIfBranchTab() {
-        return `<section class="ctb-section"><div class="ctb-section-title">临时 IF 支线 ${infoButton('if-branch-scope')}</div></section>
-            ${renderActiveIfBranch()}
-            <div class="ctb-inline ctb-if-tabs"><button type="button" class="ctb-scope${ifBranchLibraryView === 'prompts' ? ' is-active' : ''}" data-action="set-if-library-view" data-if-view="prompts">开场词库</button><button type="button" class="ctb-scope${ifBranchLibraryView === 'favorites' ? ' is-active' : ''}" data-action="set-if-library-view" data-if-view="favorites">收藏夹</button></div>
+        return `${renderActiveIfBranch()}
+            <div class="ctb-inline ctb-if-tabs"><button type="button" class="ctb-scope${ifBranchLibraryView === 'prompts' ? ' is-active' : ''}" data-action="set-if-library-view" data-if-view="prompts">开场词库</button><button type="button" class="ctb-scope${ifBranchLibraryView === 'favorites' ? ' is-active' : ''}" data-action="set-if-library-view" data-if-view="favorites">收藏夹</button>${infoButton('if-branch-scope')}
+            ${ifBranchLibraryView === 'prompts' && !ifPromptEditor ? '<button type="button" class="ctb-button ctb-primary" data-action="new-if-prompt"><i class="fa-solid fa-plus"></i> 新建</button>' : ''}</div>
             ${ifBranchLibraryView === 'favorites' ? renderIfFavorites() : renderIfPrompts()}`;
     }
 

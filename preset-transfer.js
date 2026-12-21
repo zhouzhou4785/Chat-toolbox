@@ -581,6 +581,7 @@ export function createPresetTransferModule(deps) {
         const root = getRoot();
         const status = root?.querySelector('[data-preset-save-status]');
         if (!status) return;
+        status.parentElement.hidden = !draftChanged() && !presetTransferPendingDocuments.size;
         const label = saveStatusText();
         if (status.textContent !== label) status.textContent = label;
         root.querySelector('[data-action="save-preset-changes"]').disabled = presetTransferSaving || presetTransferLoading || (!draftChanged() && !presetTransferPendingDocuments.size);
@@ -590,6 +591,8 @@ export function createPresetTransferModule(deps) {
         const rootEl = getRoot();
         if (!rootEl) return;
         const count = presetTransferSelected.size;
+        const actions = rootEl.querySelector('.ctb-preset-actions');
+        if (actions) actions.hidden = !count;
         rootEl.querySelectorAll('[data-preset-selection-count]').forEach((node) => { node.textContent = String(count); });
         rootEl.querySelectorAll('[data-preset-bulk-action]').forEach((button) => {
             let disabled = count === 0;
@@ -656,7 +659,7 @@ export function createPresetTransferModule(deps) {
         const comparing = mode === 'dual' && presetCompareOpen;
         const matches = entry => !query || `${entry.name}\n${entry.content}\n${entry.id}`.toLowerCase().includes(query);
         const filterEntries = entries => entries.filter(entry => presetTransferEntryMatchesLoadMode(entry) && matches(entry));
-        const renderLoadFilter = (side) => `<select class="ctb-input" id="ctb-preset-transfer-load-${side}" aria-label="预设条目加载范围"><option value="all"${loadMode === 'all' ? ' selected' : ''}>加载全部条目</option><option value="enabled"${loadMode === 'enabled' ? ' selected' : ''}>仅加载已启用</option></select>`;
+        const loadFilter = `<select class="ctb-input" id="ctb-preset-transfer-load" aria-label="预设条目加载范围"><option value="all"${loadMode === 'all' ? ' selected' : ''}>全部条目</option><option value="enabled"${loadMode === 'enabled' ? ' selected' : ''}>仅已启用</option></select>`;
         const renderRows = (rows, side, { selectable = false } = {}) => {
             if (!rows.length) return `<div class="ctb-world-empty">${loadMode === 'enabled' ? '没有已启用且符合条件的条目。' : '没有符合条件的条目。'}</div>`;
             const body = rows.slice(0, presetTransferVisibleLimit).map((entry) => {
@@ -697,18 +700,34 @@ export function createPresetTransferModule(deps) {
                 <select class="ctb-input" id="ctb-preset-transfer-${side}">${options || '<option value="">没有可用预设</option>'}</select>`;
             if (comparing) return `<div>${header}</div>`;
             const list = presetTransferLoading ? '<div class="ctb-world-empty">读取中…</div>' : renderRows(rows, side, { selectable: side === 'source' });
-            return `<div>${header}${renderLoadFilter(side)}<div class="ctb-preset-entry-list" data-ctb-scroll-key="preset-${side}-list">${list}</div></div>`;
+            return `<div>${header}<div class="ctb-preset-entry-list" data-ctb-scroll-key="preset-${side}-list">${list}</div></div>`;
         };
         const columns = `<section class="ctb-section ctb-preset-transfer-grid${mode === 'single' ? ' is-single' : ''}">
             ${renderColumn('source', mode === 'single' ? '当前预设' : '来源预设', sourceOptions, presetTransferSourceEntries)}
             ${mode === 'dual' ? renderColumn('target', '目标预设', targetOptions, presetTransferTargetEntries) : ''}
         </section>`;
-        const presetActions = comparing ? '' : `<section class="ctb-section ctb-preset-actions"><div class="ctb-inline ctb-manager-toolbar"><span>已选 <span data-preset-selection-count>${presetTransferSelected.size}</span> 条</span>${transferControls}<button type="button" class="ctb-button ctb-danger" data-preset-bulk-action="delete" data-action="delete-preset-entries"${presetTransferSelected.size && !presetTransferLoading ? '' : ' disabled'}>批量删除</button></div>${renderPresetPlacementControls()}</section>`;
+        const presetActions = comparing ? '' : `<section class="ctb-section ctb-preset-actions"${presetTransferSelected.size ? '' : ' hidden'}><div class="ctb-inline ctb-manager-toolbar"><span>已选 <span data-preset-selection-count>${presetTransferSelected.size}</span> 条</span>${transferControls}<button type="button" class="ctb-button ctb-danger" data-preset-bulk-action="delete" data-action="delete-preset-entries"${presetTransferSelected.size && !presetTransferLoading ? '' : ' disabled'}>批量删除</button></div>${renderPresetPlacementControls()}</section>`;
         const hasPending = presetTransferPendingDocuments.size > 0 || draftChanged();
         const saveStatus = saveStatusText();
-        const saveBar = `<div class="ctb-inline ctb-manager-savebar"><span data-preset-save-status>${saveStatus}</span><button type="button" class="ctb-button ctb-save" data-action="save-preset-changes"${hasPending && !presetTransferSaving && !presetTransferLoading ? '' : ' disabled'}>${presetTransferSaving ? '保存中…' : '现在保存'}</button></div>`;
-        return `<section class="ctb-section"><div class="ctb-section-title">预设条目转移 ${infoButton('preset-transfer')}</div></section>
-            <section class="ctb-section"><div class="ctb-inline ctb-manager-toolbar"><button type="button" class="ctb-button${mode === 'single' ? ' ctb-primary' : ''}" data-action="set-preset-transfer-mode" data-mode="single">单预设编辑</button><button type="button" class="ctb-button${mode === 'dual' ? ' ctb-primary' : ''}" data-action="set-preset-transfer-mode" data-mode="dual">双预设对比/转移</button>${mode === 'dual' ? '<button type="button" class="ctb-button" data-action="swap-preset-sides">交换左右</button>' : ''}<input class="ctb-input" id="ctb-preset-transfer-search" placeholder="搜索条目" value="${escapeHTML(presetTransferSearch)}"><button type="button" class="ctb-button" data-action="filter-preset-transfer">筛选</button><button type="button" class="ctb-button" data-action="refresh-preset-transfer">刷新预设</button>${mode === 'dual' ? `<button type="button" class="ctb-button" data-action="toggle-preset-compare">${comparing ? `关闭差异（${compareRows.length}）` : '比较差异'}</button>` : ''}</div>${presetTransferError ? `<div class="ctb-readonly-note ctb-world-error">${escapeHTML(presetTransferError)}</div>` : ''}</section>
+        const saveBar = `<div class="ctb-inline ctb-manager-savebar"${hasPending ? '' : ' hidden'}><span data-preset-save-status>${saveStatus}</span><button type="button" class="ctb-button ctb-save" data-action="save-preset-changes"${hasPending && !presetTransferSaving && !presetTransferLoading ? '' : ' disabled'}>${presetTransferSaving ? '保存中…' : '现在保存'}</button></div>`;
+        return `<section class="ctb-section">
+            <div class="ctb-inline ctb-preset-modes">
+                <button type="button" class="ctb-button${mode === 'single' ? ' ctb-primary' : ''}" data-action="set-preset-transfer-mode" data-mode="single">单预设编辑</button>
+                <button type="button" class="ctb-button${mode === 'dual' ? ' ctb-primary' : ''}" data-action="set-preset-transfer-mode" data-mode="dual">双预设对比/转移</button>
+                ${infoButton('preset-transfer')}
+                <button type="button" class="ctb-button" data-action="refresh-preset-transfer">刷新</button>
+            </div>
+            <div class="ctb-inline ctb-preset-filter">
+                <input class="ctb-input" id="ctb-preset-transfer-search" placeholder="搜索条目" enterkeyhint="search" value="${escapeHTML(presetTransferSearch)}">
+                <button type="button" class="ctb-button" data-action="filter-preset-transfer">筛选</button>
+                ${loadFilter}
+            </div>
+            ${mode === 'dual' ? `<div class="ctb-inline ctb-preset-pair">
+                <button type="button" class="ctb-button" data-action="swap-preset-sides">交换左右</button>
+                <button type="button" class="ctb-button ctb-primary-soft" data-action="toggle-preset-compare">${comparing ? `关闭差异（${compareRows.length}）` : '比较差异'}</button>
+            </div>` : ''}
+            ${presetTransferError ? `<div class="ctb-readonly-note ctb-world-error">${escapeHTML(presetTransferError)}</div>` : ''}
+        </section>
             ${columns}${compare}${presetActions}${saveBar}`;
     }
 
@@ -763,7 +782,7 @@ export function createPresetTransferModule(deps) {
             await choosePresetTransferSide('target', target.value);
         } else if (id === 'ctb-preset-transfer-anchor') {
             presetTransferAnchor.anchorId = String(target.value || '');
-        } else if (id === 'ctb-preset-transfer-load-source' || id === 'ctb-preset-transfer-load-target') {
+        } else if (id === 'ctb-preset-transfer-load') {
             if (!(await stageOpenPresetDraft())) return true;
             presetTransferLoadModeValue = target.value === 'enabled' ? 'enabled' : 'all';
             resetPresetSelection();

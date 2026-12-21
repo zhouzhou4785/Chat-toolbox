@@ -1,3 +1,4 @@
+import { createWorldbookBindings } from './worldbook-bindings.js';
 import { normalizeComparableText, renderTextDifference } from './compare-diff.js';
 
 function worldbookEntryIdentifier(entry, fallback = '') {
@@ -127,6 +128,17 @@ export function createWorldbookModule(deps) {
     let worldbookCompareEntries = [];
     let worldbookCompareDraft = null;
     const worldbookPendingDocuments = new Map();
+
+    const bindings = createWorldbookBindings(deps, async name => {
+        const cached = name === worldbookBook ? worldbookEntries : worldbookPendingDocuments.get(name)?.records;
+        const records = cached ?? worldbookRecords(await loadWorldInfoDocument(name));
+        return sortWorldbookRecords(records).map(record => ({
+            uid: record.uid, label: worldbookRecordLabel(record), enabled: !record.raw.disable,
+        }));
+    }, () => {
+        worldbookSimulation = null;
+        renderPanel();
+    });
 
     function currentCharacterWorldBookName() {
         const card = currentCharacterCard();
@@ -386,7 +398,7 @@ export function createWorldbookModule(deps) {
         const draftStatus = getRoot().querySelector('[data-worldbook-draft-status]');
         if (draftStatus && worldbookDraftDirty) draftStatus.textContent = '当前条目有未暂存修改';
         const saveStatus = getRoot().querySelector('[data-worldbook-save-status]');
-        if (saveStatus) saveStatus.textContent = '有未保存的修改';
+        if (saveStatus) saveStatus.parentElement.hidden = false;
         const save = getRoot().querySelector('[data-action="save-worldbook"]');
         if (save) save.disabled = worldbookSaving;
     }
@@ -1105,11 +1117,12 @@ export function createWorldbookModule(deps) {
         }));
         const scanText = floors.map((floor) => floor.text).join('\n');
         const foldedText = scanText.toLocaleLowerCase();
+        const selected = bindings.switches()?.get(worldbookBook);
         const triggered = [];
         let scanned = 0;
         for (const record of currentWorldbookView()) {
             const raw = record.raw || {};
-            if (raw.disable) continue;
+            if (selected ? !selected.has(record.uid) : raw.disable) continue;
             scanned += 1;
             if (raw.constant) {
                 triggered.push({ uid: record.uid, label: worldbookRecordLabel(record), reason: '常驻条目', raw });
@@ -1383,6 +1396,10 @@ export function createWorldbookModule(deps) {
     }
     
     function renderWorldbookTab() {
+        const bindingEditor = bindings.render();
+        if (bindingEditor) return bindingEditor;
+        const activeBooks = bindings.switches();
+        const selected = activeBooks?.get(worldbookBook);
         const contextKey = currentWorldbookContextKey();
         if ((!worldbookLoadedOnce || worldbookLoadedContextKey !== contextKey)
             && !worldbookLoading
@@ -1423,29 +1440,31 @@ export function createWorldbookModule(deps) {
                     </div>
                 </div>` : '';
         return `<section class="ctb-section">
-                <div class="ctb-section-title">世界书管理 ${infoButton('worldbook-save')}</div>
-                ${worldbookCompareOpen ? '' : `<button type="button" class="ctb-button ctb-primary-soft ctb-worldbook-simulate-button" data-action="simulate-worldbook-triggers" title="读取最近 2 层正文和发言者名称，检查常驻、主关键词与次要关键词逻辑"${worldbookBook && !worldbookLoading ? '' : ' disabled'}>
-                    <span><i class="fa-solid fa-bolt"></i> 模拟</span>
-                    <small>${worldbookLoading ? '正在加载世界书…' : worldbookBook ? escapeHTML(worldbookBook) : '没有可用世界书'}</small>
-                </button>`}
-                <div class="ctb-inline ctb-manager-toolbar">
-                    <select class="ctb-input" id="ctb-worldbook-book">${books || '<option value="">没有世界书</option>'}</select>
-                    <button type="button" class="ctb-button" data-action="refresh-worldbook">刷新</button>
-                    <button type="button" class="ctb-button" data-action="create-worldbook">新建书</button>
-                    <button type="button" class="ctb-button" data-action="rename-worldbook"${worldbookBook ? '' : ' disabled'}>重命名</button>
-                    <button type="button" class="ctb-button ctb-danger" data-action="delete-worldbook"${worldbookBook ? '' : ' disabled'}>删除书</button>
+            <div class="ctb-wb-bar">
+                <select class="ctb-input" id="ctb-worldbook-book" aria-label="当前世界书" ${worldbookLoading ? 'disabled' : ''}>${books || '<option value="">没有世界书</option>'}</select>
+                <button type="button" class="ctb-button" data-action="toggle-worldbook-compare"${worldbookBook && worldbookBooks.length > 1 && !worldbookLoading ? '' : ' disabled'}>${worldbookCompareOpen ? '关闭对比' : '双书对比'}</button>
+                <button type="button" class="ctb-icon-button" data-action="toggle-extra" aria-label="更多操作" title="更多操作" aria-expanded="false" aria-controls="ctb-wb-tools">•••</button>
+            </div>
+            <div id="ctb-wb-tools" class="ctb-inline ctb-manager-toolbar" hidden>
+                ${!worldbookCompareOpen && !worldbookBatchMode ? '<button type="button" class="ctb-button" data-action="toggle-worldbook-batch">批量编辑</button>' : ''}
+                <button type="button" class="ctb-button" data-action="refresh-worldbook">刷新</button>
+                <button type="button" class="ctb-button" data-action="create-worldbook">新建书</button>
+                <button type="button" class="ctb-button" data-action="rename-worldbook"${worldbookBook ? '' : ' disabled'}>重命名</button>
+                <button type="button" class="ctb-button ctb-danger" data-action="delete-worldbook"${worldbookBook ? '' : ' disabled'}>删除书</button>
+                ${infoButton('worldbook-save')}
+            </div>
+            <div class="ctb-wb-bar">
+                <div class="ctb-wb-search">
+                    <input type="search" class="ctb-input" id="ctb-worldbook-search" placeholder="搜索名称、关键词或内容" aria-label="搜索条目" enterkeyhint="search" value="${escapeHTML(worldbookSearch)}">
+                    <button type="button" data-action="filter-worldbook" aria-label="筛选" title="筛选"><svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="6"/><path d="M12.5 12.5 18 18"/></svg></button>
                 </div>
+                ${worldbookCompareOpen ? '' : `<button type="button" class="ctb-button ctb-primary-soft" data-action="simulate-worldbook-triggers" aria-pressed="${!!worldbookSimulation}"${worldbookBook && !worldbookLoading ? '' : ' disabled'}><i class="fa-solid fa-bolt" aria-hidden="true"></i> 模拟</button>
+                ${worldbookBatchMode ? '<button type="button" class="ctb-button ctb-primary" data-action="toggle-worldbook-batch">完成编辑</button>' : `<button type="button" class="ctb-button ctb-primary-soft" data-action="binding-open" aria-label="聊天绑定" title="当前聊天绑定 ${activeBooks?.size || 0} 本世界书">${activeBooks?.size ? '<span aria-hidden="true">●</span>' : '<i class="fa-solid fa-link" aria-hidden="true"></i>'} 聊天绑定</button>`}`}
+            </div>
+            ${selected && !worldbookCompareOpen && !worldbookLoading ? `<div class="ctb-binding-status">本聊天启用 ${worldbookEntries.filter(record => selected.has(record.uid)).length} 条 · 下方开关为全局设置</div>` : ''}
+            ${worldbookCompareOpen ? renderWorldbookCompare() : `${renderWorldbookSimulation()}${batchTools}<div class="ctb-worldbook-entry-list">${list}</div>`}
             </section>
-            <section class="ctb-section">
-                <div class="ctb-inline ctb-manager-toolbar">
-                    <input class="ctb-input" id="ctb-worldbook-search" placeholder="搜索条目名称、关键词或内容" value="${escapeHTML(worldbookSearch)}">
-                    <button type="button" class="ctb-button" data-action="filter-worldbook">筛选</button>
-                    ${worldbookCompareOpen ? '' : `<button type="button" class="ctb-button${worldbookBatchMode ? ' ctb-primary' : ''}" data-action="toggle-worldbook-batch">${worldbookBatchMode ? '完成' : '编辑'}</button>`}
-                    <button type="button" class="ctb-button${worldbookCompareOpen ? ' ctb-primary' : ''}" data-action="toggle-worldbook-compare"${worldbookBook && worldbookBooks.length > 1 ? '' : ' disabled'}>${worldbookCompareOpen ? '关闭对比' : '双书对比'}</button>
-                </div>
-                ${worldbookCompareOpen ? renderWorldbookCompare() : `${renderWorldbookSimulation()}${batchTools}<div class="ctb-worldbook-entry-list">${list}</div>`}
-            </section>
-            ${worldbookCompareOpen ? '' : `<div class="ctb-inline ctb-manager-savebar"><span data-worldbook-save-status>${worldbookDraftDirty || worldbookPendingDocuments.size ? '有未保存的修改，关闭工具箱时可统一保存' : '当前世界书已同步'}</span><button type="button" class="ctb-button ctb-save" data-action="save-worldbook"${(worldbookDraftDirty || worldbookPendingDocuments.size) && !worldbookSaving ? '' : ' disabled'}>${worldbookSaving ? '保存中…' : '现在保存'}</button></div>`}`;
+            ${worldbookCompareOpen ? '' : `<div class="ctb-inline ctb-manager-savebar" id="ctb-wb-save"${worldbookDraftDirty || worldbookPendingDocuments.size ? '' : ' hidden'}><span data-worldbook-save-status>有未保存的修改</span><button type="button" class="ctb-button ctb-save" data-action="save-worldbook"${worldbookSaving ? ' disabled' : ''}>${worldbookSaving ? '保存中…' : '现在保存'}</button></div>`}`;
     }
 
     function discardChanges() {
@@ -1517,6 +1536,7 @@ export function createWorldbookModule(deps) {
     }
 
     async function handleChange(target) {
+        if (target.dataset?.bookSlot || target.dataset?.pickUid != null) return bindings.change(target);
         if (worldbookLoading || worldbookSaving || worldbookCompareLoading) return true;
         const id = target?.id;
         if (target?.dataset?.worldbookSelectUid !== undefined) {
@@ -1536,6 +1556,7 @@ export function createWorldbookModule(deps) {
     }
 
     async function handleAction(action, data = {}, button) {
+        if (action.startsWith('binding-')) return bindings.act(action, data);
         if (worldbookLoading || worldbookSaving || worldbookCompareLoading) return true;
         switch (action) {
             case 'refresh-worldbook': await loadWorldbookManager({ force: true, book: worldbookBook }); return true;
@@ -1572,6 +1593,9 @@ export function createWorldbookModule(deps) {
     }
 
     return {
+        onPanelClosed: bindings.reset,
+        bindEvents: bindings.bindEvents,
+        destroy: bindings.destroy,
         renderTab: renderWorldbookTab,
         handleInput,
         handleChange,

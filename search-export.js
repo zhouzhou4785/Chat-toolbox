@@ -708,10 +708,6 @@ export function createSearchExportModule(deps) {
     }
     
     
-    function searchScopeLabel() {
-        return ui.scope === 'json' ? '完整消息 JSON（只搜索）' : '正文 mes';
-    }
-
     async function stageCurrentUser() {
         if (userIdentityLoading || searchSaveState.saving) return;
         userIdentityLoading = true;
@@ -788,12 +784,12 @@ export function createSearchExportModule(deps) {
             </section>
             <div class="ctb-divider"></div>
             <section class="ctb-section">
-                <div class="ctb-section-title">查找与替换 <span>${searchScopeLabel()}</span></div>
+                <div class="ctb-section-title">查找与替换</div>
                 <div class="ctb-scope-row">
-                    <button type="button" class="ctb-scope${ui.scope === 'mes' ? ' is-active' : ''}" data-action="set-scope" data-scope="mes">正文 mes</button>
+                    <button type="button" class="ctb-scope${ui.scope === 'mes' ? ' is-active' : ''}" data-action="set-scope" data-scope="mes">正文</button>
                     <button type="button" class="ctb-scope ctb-clean-blanks" data-action="remove-extra-blank-lines" title="把正文中的三个及以上连续换行压缩成两个换行；修改只暂存，需另行保存">去除多余空行</button>
                     <button type="button" class="ctb-scope" data-action="sync-current-user"${searchSaveState.saving ? ' disabled' : ''}>更新用户</button>
-                    <button type="button" class="ctb-scope${ui.scope === 'json' ? ' is-active' : ''}" data-action="set-scope" data-scope="json">完整消息 JSON</button>
+                    <button type="button" class="ctb-scope${ui.scope === 'json' ? ' is-active' : ''}" data-action="set-scope" data-scope="json">消息 JSON</button>
                 </div>
                 <div class="ctb-inline ctb-search-row">
                     <input class="ctb-input" id="ctb-query" placeholder="输入要查找的内容…" value="${escapeHTML(ui.query)}">
@@ -802,7 +798,7 @@ export function createSearchExportModule(deps) {
                     <button type="button" class="ctb-button ctb-primary" data-action="find"><i class="fa-solid fa-magnifying-glass"></i> 查找</button>
                 </div>
                 ${ui.scope === 'mes' && ui.tagEnabled ? `<label class="ctb-search-tag"><span>标签名</span><input class="ctb-input" id="ctb-search-tag" placeholder="例如 content" value="${escapeXml(ui.searchTag)}"></label>` : ''}
-                <div class="ctb-inline ctb-nav-row">
+                <div class="ctb-inline ctb-nav-row"${results.length ? '' : ' hidden'}>
                     <button type="button" class="ctb-icon-button" data-action="previous-result" ${results.length ? '' : 'disabled'} title="上一条"><i class="fa-solid fa-arrow-up"></i></button>
                     <button type="button" class="ctb-icon-button" data-action="next-result" ${results.length ? '' : 'disabled'} title="下一条"><i class="fa-solid fa-arrow-down"></i></button>
                     <span class="ctb-result-counter">${results.length ? `${currentResultIndex + 1} / ${results.length}` : '0 / 0'}</span>
