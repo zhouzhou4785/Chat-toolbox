@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.3.6
+// @version      1.3.7
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
@@ -15,10 +15,11 @@ import { createPostEditModule } from './post-edit.js';
 (function () {
     'use strict';
 
-    const VERSION = '1.3.6';
+    const VERSION = '1.3.7';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
+    const QR_ENTRY_ID = `${PREFIX}-qr-entry`;
     const SETTINGS_ID = `${PREFIX}-extension-settings`;
     const INSTANCE_KEY = '__ChatToolbox__';
     const COMMAND_HANDLER_KEY = '__ChatToolboxCommandHandler__';
@@ -65,6 +66,7 @@ import { createPostEditModule } from './post-edit.js';
     function defaults() {
         return {
             uiTheme: 'blue',
+            showQrIcon: false,
             modules: {
                 search: true,
                 export: true,
@@ -180,6 +182,7 @@ import { createPostEditModule } from './post-edit.js';
                 .filter(Boolean);
             const validChannel = (id) => id === 'main' || next.ai.channels.some((channel) => channel.id === id);
             const postChannelId = String(stored.postEdit?.channelId || 'main');
+            next.showQrIcon = stored.showQrIcon === true;
             next.bindingBooks = stored.bindingBooks;
             next.postEdit.channelId = validChannel(postChannelId) ? postChannelId : 'main';
             next.postEdit.systemPrompt = typeof stored.postEdit?.systemPrompt === 'string' ? stored.postEdit.systemPrompt : next.postEdit.systemPrompt;
@@ -202,6 +205,7 @@ import { createPostEditModule } from './post-edit.js';
             const stored = context.extensionSettings[STORAGE_KEY];
             const { channelId, systemPrompt, rules, presets } = settings.postEdit;
             context.extensionSettings[STORAGE_KEY] = {
+                showQrIcon: settings.showQrIcon,
                 ai: { channels: settings.ai.channels.map(normalizeSavedChannel).filter(Boolean) },
                 postEdit: { channelId, systemPrompt, rules, presets: deepClone(presets) },
                 bindingBooks: settings.bindingBooks,
@@ -940,6 +944,7 @@ import { createPostEditModule } from './post-edit.js';
                     </div>
                     <div class="ctb-settings-grid">
                         ${MODULES.map(({ key, label }) => `<label><input type="checkbox" data-ctb-module="${key}"><span>${label}</span></label>`).join('')}
+                        <label class="ctb-qr-option"><input type="checkbox" data-ctb-qr${settings.showQrIcon ? ' checked' : ''}><span>在快捷回复栏显示</span></label>
                     </div>
                 </div>
             </div>`;
@@ -962,6 +967,13 @@ import { createPostEditModule } from './post-edit.js';
             button.disabled = false;
         });
         panel.addEventListener('change', (event) => {
+            if (event.target.hasAttribute('data-ctb-qr')) {
+                const previous = settings.showQrIcon;
+                settings.showQrIcon = event.target.checked;
+                if (!saveSettings()) settings.showQrIcon = event.target.checked = previous;
+                mountControls();
+                return;
+            }
             const input = event.target.closest('[data-ctb-module]');
             if (!input) return;
             const key = input.dataset.ctbModule;
@@ -987,25 +999,42 @@ import { createPostEditModule } from './post-edit.js';
         menu.appendChild(entry);
     }
 
+    function injectQrEntry(row) {
+        let entry = doc.getElementById(QR_ENTRY_ID);
+        if (!entry) {
+            entry = doc.createElement('button');
+            entry.type = 'button';
+            entry.id = QR_ENTRY_ID;
+            entry.title = '聊天工具箱';
+            entry.setAttribute('aria-label', entry.title);
+            entry.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M7 7V5a3 3 0 0 1 3-3h4a3 3 0 0 1 3 3v2h-2V5a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v2zM4 7h16a3 3 0 0 1 3 3v3h-5v-1a1 1 0 0 0-2 0v1H8v-1a1 1 0 0 0-2 0v1H1v-3a3 3 0 0 1 3-3zM1 15h5v1a1 1 0 0 0 2 0v-1h8v1a1 1 0 0 0 2 0v-1h5v4a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2z"/></svg>';
+            entry.addEventListener('click', () => showPanel('search'));
+        }
+        if (entry.parentElement !== row) row.prepend(entry);
+    }
+
     function mountControls() {
-        let wand;
-        let drawer;
-        const mount = () => {
-            const menu = doc.getElementById('extensionsMenu');
-            const target = doc.getElementById('extensions_settings');
-            if (wand !== menu || drawer !== target) {
-                wand = menu;
-                drawer = target;
-                menuObserver.disconnect();
-                if (wand) menuObserver.observe(wand, { childList: true });
-                if (drawer) menuObserver.observe(drawer, { childList: true });
-                if (!wand || !drawer) menuObserver.observe(doc.body, { childList: true });
-            }
-            injectMenuEntry(wand);
-            injectExtensionSettings(drawer);
-        };
-        menuObserver = new MutationObserver(mount);
-        mount();
+        if (destroyed) return;
+        menuObserver.disconnect();
+        const watch = node => menuObserver.observe(node || doc.body, { childList: true });
+        const wand = doc.getElementById('extensionsMenu');
+        const drawer = doc.getElementById('extensions_settings');
+        injectMenuEntry(wand);
+        injectExtensionSettings(drawer);
+        watch(wand);
+        watch(drawer);
+
+        if (!settings.showQrIcon) return doc.getElementById(QR_ENTRY_ID)?.remove();
+        // 酒馆切换聊天时会重建 QR 栏，编辑快捷回复时也可能只重建按钮组。
+        watch(doc.getElementById('send_form'));
+        const bar = doc.getElementById('qr--bar');
+        if (!bar) watch(doc.body);
+        const holder = bar || doc.getElementById('qr--popout')?.querySelector('.qr--body');
+        if (!holder) return;
+        const row = holder.querySelector(':scope > .qr--buttons') || holder;
+        injectQrEntry(row);
+        watch(holder);
+        if (row !== holder) watch(row);
     }
 
     function registerSlashCommand() {
@@ -1047,6 +1076,7 @@ import { createPostEditModule } from './post-edit.js';
         root?.querySelector('.ctb-zoom[open]')?.close();
         doc.getElementById(ROOT_ID)?.remove();
         doc.getElementById(ENTRY_ID)?.remove();
+        doc.getElementById(QR_ENTRY_ID)?.remove();
         doc.getElementById(SETTINGS_ID)?.remove();
         if (host[INSTANCE_KEY] === destroy) delete host[INSTANCE_KEY];
     }
@@ -1057,6 +1087,7 @@ import { createPostEditModule } from './post-edit.js';
         if ((!context || !context.extensionSettings) && initAttempts++ < 30) return host.setTimeout(init, 100);
         settings = loadSettings();
         createUI();
+        menuObserver = new MutationObserver(mountControls);
         mountControls();
         registerSlashCommand();
         ifBranch.bindEvents();

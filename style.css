@@ -38,6 +38,8 @@
 #chat-toolbox-root [data-page-tip]+#ctb-page-tip{padding:0 0 4px;}
 .ctb-jump-highlight{outline:2px solid #7da287!important;outline-offset:2px;transition:outline-color .35s;}
 #chat-toolbox-menu-entry{cursor:pointer;}
+#chat-toolbox-qr-entry{display:inline-grid;place-items:center;align-self:center;box-sizing:border-box;flex:none;width:28px;height:28px;margin:0;padding:0;border:0;border-radius:5px;color:inherit;background:transparent;cursor:pointer;}
+#chat-toolbox-qr-entry:is(:hover,:focus-visible,:active){background:color-mix(in srgb,currentColor 10%,transparent);}
 @supports not (height:100dvh){#chat-toolbox-root{height:100vh;min-height:100vh;}#chat-toolbox-root .ctb-card{max-height:min(720px,calc(100vh - 24px));}@media (max-width:560px){#chat-toolbox-root .ctb-card{max-height:calc(100vh - 12px);}}}
 /* Compact controls and feature-specific layouts. */
 #chat-toolbox-root .ctb-review-expand{display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;padding:0;border:1px solid #c8c2bf;border-radius:3px;background:transparent;color:#807a78;cursor:pointer;}
@@ -141,6 +143,7 @@
 #chat-toolbox-extension-settings .ctb-settings-head button:disabled{opacity:.75;cursor:default;}
 #chat-toolbox-extension-settings .ctb-settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:clamp(14px,6cqi,26px);padding-top:3px;}
 #chat-toolbox-extension-settings .ctb-settings-grid label{display:flex;align-items:center;gap:7px;min-height:31px;padding:0;margin:0;cursor:pointer;user-select:none;}
+#chat-toolbox-extension-settings .ctb-settings-grid .ctb-qr-option{grid-column:1/-1;}
 #chat-toolbox-extension-settings .ctb-settings-grid label,#chat-toolbox-extension-settings .ctb-settings-grid label span{font-size:12px;font-weight:400;line-height:1.35;}
 #chat-toolbox-extension-settings .ctb-settings-grid input[type=checkbox]{-webkit-appearance:none;appearance:none;display:grid;place-content:center;flex:none;box-sizing:border-box;width:15px;height:15px;margin:0;padding:0;transform:none;filter:none;outline:0;box-shadow:none;border:1px solid #a2abb7;border-radius:3px;background:#fff;cursor:pointer;}
 #chat-toolbox-extension-settings .ctb-settings-grid input::before{content:none!important;}
