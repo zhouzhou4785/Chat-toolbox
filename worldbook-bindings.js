@@ -8,6 +8,9 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
     let editor;
     let disconnect;
     let prepared;
+    let pendingRound;
+    let lastRound;
+    const familySources = new WeakMap();
     let composing = false;
     let revision = 0;
 
@@ -122,7 +125,35 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         const content = familyBlock(ordered.map(item => item.raw.content));
         if (!content) return;
         const first = ordered[0];
-        entries.set(first.id, { ...first.raw, position: 1, order: 300, content });
+        const combined = { ...first.raw, position: 1, order: 300, content };
+        if (pendingRound) familySources.set(combined, ordered.map(deps.entryLabel));
+        entries.set(first.id, combined);
+    }
+
+    // 扫描也会用于预览。只在真实生成组装完成时替换记录，且不保留正文。
+    function startRound(type, _, dryRun) {
+        if (!dryRun) {
+            pendingRound = type === 'quiet' || type === 'impersonate' ? null : { chat: currentChat(), books: new Map() };
+        }
+        return preparePersona();
+    }
+
+    function activated(entries) {
+        if (!pendingRound || pendingRound.chat !== currentChat()) return;
+        for (const raw of entries) {
+            const names = familySources.get(raw);
+            const book = raw.world;
+            if (!pendingRound.books.has(book)) pendingRound.books.set(book, []);
+            const list = pendingRound.books.get(book);
+            if (names) list.push(...names);
+            else list.push(deps.entryLabel({ raw, uid: raw.uid }));
+        }
+    }
+
+    function finishRound(_, dryRun) {
+        if (dryRun || !pendingRound) return;
+        if (pendingRound.chat === currentChat()) lastRound = pendingRound;
+        pendingRound = null;
     }
 
     function bindEvents() {
@@ -137,14 +168,18 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         const events = [
             [eventTypes.WORLDINFO_ENTRIES_LOADED, apply],
             [eventTypes.WORLDINFO_SCAN_DONE, combineFamily],
-            [eventTypes.GENERATION_AFTER_COMMANDS, preparePersona],
+            [eventTypes.GENERATION_AFTER_COMMANDS, startRound],
+            [eventTypes.WORLD_INFO_ACTIVATED, activated],
+            [eventTypes.GENERATE_AFTER_DATA, finishRound],
+            [eventTypes.GENERATION_STOPPED, () => { pendingRound = null; }],
             [eventTypes.WORLDINFO_UPDATED, name => name === currentBinding('persona')?.book && preparePersona()],
             [eventTypes.CHAT_CHANGED, () => {
+                lastRound = pendingRound = null;
                 editor = null;
                 changed();
                 return preparePersona();
             }],
-        ];
+        ].filter(([type]) => type);
         for (const [type, handler] of events) eventSource.on(type, handler);
         preparePersona();
         disconnect = () => {
@@ -436,5 +471,5 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         }
     }
 
-    return { render, change, act, switches, preview, bindEvents, reset: () => { editor = null; }, destroy: () => disconnect?.() };
+    return { render, change, act, switches, preview, lastTriggers: () => lastRound?.chat === currentChat() ? lastRound?.books : null, bindEvents, reset: () => { editor = null; }, destroy: () => disconnect?.() };
 }

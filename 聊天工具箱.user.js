@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.3.3
+// @version      1.3.4
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
 
+import { bindTextComparison } from './compare-diff.js';
 import { createIfBranchModule } from './if-branch.js';
 import { createWorldbookModule } from './worldbook.js';
 import { createPresetTransferModule } from './preset-transfer.js';
@@ -14,7 +15,7 @@ import { createPostEditModule } from './post-edit.js';
 (function () {
     'use strict';
 
-    const VERSION = '1.3.3';
+    const VERSION = '1.3.4';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
@@ -61,8 +62,8 @@ import { createPostEditModule } from './post-edit.js';
         'channel-main': '选择“跟随酒馆主接口”会使用酒馆当前连接；选择自定义渠道则使用单独填写的地址、密钥和模型。',
         'worldbook-binding': '用书全局设置一次，条目按聊天分别勾选。人设合并到用户描述，触发的家人合并在角色定义后、优先级 300。勾选 0 条表示全关，取消绑定则跟随全局。',
         'if-branch-scope': '先从开场词库选择一条指令建立临时 IF 支线，然后直接在酒馆主聊天中连续对话。结束时可收藏并删除整条支线、仅删除，或保留为主线。',
-        'worldbook-save': '“聊天绑定”可为当前聊天选择人设和家人条目。批量编辑和书籍操作在“⋯”里。“模拟”可检查最近 2 层触发的条目并展开实际正文。“双书对比”只显示同名但内容或设置不同的条目，差异句子和设置会标深红，可编辑任一侧或完整覆盖另一侧。普通条目修改会先暂存在页面中，点击“现在保存”后写入世界书文件。',
-        'preset-transfer': '用于查看、编辑、复制或移动预设中的提示词条目。所有修改先暂存在工具箱中，可点击“现在保存”一次写入；关闭工具箱时也会询问是否保存。双预设模式可进入纯差异视图，只显示同名但正文、角色或启用状态不同的条目。',
+        'worldbook-save': '选书框旁的“刷新”可重新读取当前世界书。“⋯”里有双书对比、批量编辑和书籍管理。“聊天绑定”可为当前聊天选择人设和家人条目。“模拟”按最近两层估算，“上轮触发”列出酒馆上轮实际激活的条目。“对照”可边看已保存的原文边编辑。点底部“现在保存”写入文件。',
+        'preset-transfer': '用于查看、编辑、复制或移动预设条目。勾选“对照”可边看上次保存的原文边编辑。所有修改先暂存在工具箱中，可点击“现在保存”一次写入；关闭工具箱时也会询问是否保存。双预设模式可进入纯差异视图，只显示同名但正文、角色或启用状态不同的条目。',
     });
 
     function defaults() {
@@ -818,7 +819,7 @@ import { createPostEditModule } from './post-edit.js';
         const modules = ensureActiveTab();
         const body = panels[activeTab]
             ? panels[activeTab].renderTab(activeTab)
-            : '<div class="ctb-results ctb-results-empty">所有功能都已在 Extensions 设置中关闭；菜单入口会继续保留。</div>';
+            : '<div class="ctb-results ctb-results-empty">所有功能都已在 Extensions 设置中关闭；魔法棒入口会继续保留。</div>';
         const tabs = modules.map((module) => `<button type="button" class="ctb-tab${activeTab === module.tab ? ' is-active' : ''}" data-action="tab" data-tab="${module.tab}">${module.label}</button>`).join('');
         const wideManager = activeTab === 'preset-transfer' || (activeTab === 'worldbook' && worldbook.isWide());
         const theme = settings.uiTheme === 'green' ? 'green' : 'blue';
@@ -830,6 +831,9 @@ import { createPostEditModule } from './post-edit.js';
             ${renderTransientNotice()}
             ${renderDialog()}
         </div>${ifBranch.renderReader()}`;
+        // 放到滚动区外，手机上也不会遮住末尾的编辑框。
+        const saveBar = root.querySelector('.ctb-manager-savebar');
+        if (saveBar) saveBar.parentElement.after(saveBar);
         restorePanelScroll(activeTab);
         if (ifBranch.hasReader()) {
             (host.requestAnimationFrame || ((callback) => host.setTimeout(callback, 0)))(() => {
@@ -851,6 +855,7 @@ import { createPostEditModule } from './post-edit.js';
         root.id = ROOT_ID;
         root.hidden = true;
         root.addEventListener('scroll', searchExport.handleScroll, true);
+        bindTextComparison(root, () => panels[activeTab].originalContent(), escapeHTML, countNonWhitespaceCharacters);
         root.addEventListener('input', handleInput);
         root.addEventListener('change', handleChange);
         root.addEventListener('keydown', (event) => {
@@ -975,23 +980,31 @@ import { createPostEditModule } from './post-edit.js';
         const entry = doc.createElement('a');
         entry.id = ENTRY_ID;
         entry.href = '#';
-        entry.className = 'list-group-item';
+        entry.className = 'list-group-item flex-container flexGap5 interactable';
         entry.innerHTML = '<i class="fa-lg fa-solid fa-toolbox"></i><span>聊天工具箱</span>';
-        entry.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); showPanel('search'); });
+        entry.addEventListener('click', (event) => { event.preventDefault(); showPanel('search'); });
         menu.appendChild(entry);
     }
 
     function mountControls() {
-        const menu = doc.getElementById('options');
-        const drawer = doc.getElementById('extensions_settings');
+        let wand;
+        let drawer;
         const mount = () => {
-            injectMenuEntry(menu?.querySelector('.options-content') || menu);
+            const menu = doc.getElementById('extensionsMenu');
+            const target = doc.getElementById('extensions_settings');
+            if (wand !== menu || drawer !== target) {
+                wand = menu;
+                drawer = target;
+                menuObserver.disconnect();
+                if (wand) menuObserver.observe(wand, { childList: true });
+                if (drawer) menuObserver.observe(drawer, { childList: true });
+                if (!wand || !drawer) menuObserver.observe(doc.body, { childList: true });
+            }
+            injectMenuEntry(wand);
             injectExtensionSettings(drawer);
         };
-        mount();
         menuObserver = new MutationObserver(mount);
-        if (menu) menuObserver.observe(menu, { childList: true, subtree: true });
-        if (drawer) menuObserver.observe(drawer, { childList: true });
+        mount();
     }
 
     function registerSlashCommand() {

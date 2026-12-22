@@ -91,9 +91,11 @@ function renderSentencePair(leftLine, rightLine, escapeHTML) {
  * lines are then compared by sentence. Structured template/code lines stay
  * intact and are highlighted as a whole.
  */
-export function renderTextDifference(leftValue, rightValue, escapeHTML) {
-    const left = normalizeComparableText(leftValue).split('\n');
-    const right = normalizeComparableText(rightValue).split('\n');
+export function renderTextDifference(leftValue, rightValue, escapeHTML, align = true) {
+    // 输入框的高亮层必须保留实际换行，不能为了左右对齐补行。
+    const lines = value => (align ? normalizeComparableText(value) : value.replace(/\r\n?/g, '\n')).split('\n');
+    const left = lines(leftValue);
+    const right = lines(rightValue);
     const matches = lcsMatches(left, right);
     const leftHtml = [];
     const rightHtml = [];
@@ -109,8 +111,8 @@ export function renderTextDifference(leftValue, rightValue, escapeHTML) {
                 leftHtml.push(pair.left);
                 rightHtml.push(pair.right);
             } else {
-                leftHtml.push(hasLeft ? marked(left[leftIndex + offset], true, escapeHTML) : '');
-                rightHtml.push(hasRight ? marked(right[rightIndex + offset], true, escapeHTML) : '');
+                if (hasLeft || align) leftHtml.push(hasLeft ? marked(left[leftIndex + offset], true, escapeHTML) : '');
+                if (hasRight || align) rightHtml.push(hasRight ? marked(right[rightIndex + offset], true, escapeHTML) : '');
             }
         }
         leftIndex = leftEnd;
@@ -125,4 +127,75 @@ export function renderTextDifference(leftValue, rightValue, escapeHTML) {
     }
     appendChangedBlock(left.length, right.length);
     return { left: leftHtml.join('\n'), right: rightHtml.join('\n') };
+}
+
+export function renderTextEditor(id, value, escapeHTML) {
+    return `<div class="ctb-edit">
+        <div class="ctb-inline ctb-edit-head">
+            <label for="${id}">条目内容</label>
+            <label class="ctb-check"><input type="checkbox" data-edit-toggle>对照</label>
+            <button type="button" class="ctb-button" data-edit-restore hidden>恢复原文</button>
+        </div>
+        <div class="ctb-edit-columns">
+            <details open hidden><summary>原文 <small></small></summary><div class="ctb-edit-old"></div></details>
+            <div class="ctb-edit-new">
+                <div class="ctb-edit-caption" hidden>修改后 <small></small></div>
+                <div class="ctb-edit-stack">
+                    <div class="ctb-edit-mark" aria-hidden="true"></div>
+                    <textarea class="ctb-input" id="${id}">\n${escapeHTML(value)}</textarea>
+                </div>
+            </div>
+        </div>
+    </div>`;
+}
+
+export function bindTextComparison(root, getOriginal, escapeHTML, count) {
+    root.addEventListener('change', event => {
+        const toggle = event.target;
+        if (!toggle.matches('[data-edit-toggle]')) return;
+        const box = toggle.closest('.ctb-edit');
+        const area = box.querySelector('textarea');
+        const old = box.querySelector('.ctb-edit-old');
+        const mirror = box.querySelector('.ctb-edit-mark');
+        const restore = box.querySelector('[data-edit-restore]');
+        for (const node of [old.parentElement, restore, box.querySelector('.ctb-edit-caption')]) node.hidden = !toggle.checked;
+        box.classList.toggle('is-comparing', toggle.checked);
+        if (!toggle.checked) {
+            area.oninput = area.onscroll = restore.onclick = null;
+            old.replaceChildren();
+            mirror.replaceChildren();
+            return;
+        }
+        const original = String(getOriginal() ?? '').replace(/\r\n?/g, '\n');
+        let timer;
+        const sync = () => { mirror.scrollTop = area.scrollTop; };
+        function paint() {
+            clearTimeout(timer);
+            if (!area.isConnected || !toggle.checked || area.onscroll !== sync) return;
+            const value = area.value;
+            const top = old.scrollTop;
+            const diff = renderTextDifference(original, value, escapeHTML, false);
+            old.innerHTML = diff.left;
+            old.scrollTop = top;
+            mirror.innerHTML = diff.right + '\n';
+            mirror.style.visibility = 'visible';
+            box.querySelector('.ctb-edit-caption small').textContent = count(value) + ' 字';
+            restore.disabled = value === original;
+            sync();
+        }
+        box.querySelector('summary small').textContent = count(original) + ' 字';
+        restore.onclick = () => {
+            area.value = original;
+            area.dispatchEvent(new Event('input', { bubbles: true }));
+            paint();
+        };
+        area.onscroll = sync;
+        area.oninput = event => {
+            clearTimeout(timer);
+            mirror.style.visibility = 'hidden';
+            if (!event.isComposing) timer = setTimeout(paint, 250);
+        };
+        paint();
+        box.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
 }

@@ -1,4 +1,4 @@
-import { normalizeComparableText, renderTextDifference } from './compare-diff.js';
+import { normalizeComparableText, renderTextDifference, renderTextEditor } from './compare-diff.js';
 
 export function createPresetTransferModule(deps) {
     const { host, getContext, deepClone, notify, renderPanel, getRoot, escapeHTML, infoButton, requestDialog, requestSaveBeforeClose } = deps;
@@ -21,6 +21,8 @@ export function createPresetTransferModule(deps) {
     let presetCompareOpen = false;
     let presetTransferSaving = false;
     const presetTransferPendingDocuments = new Map();
+    // 仅为暂存过正文的条目保留首次编辑前的字符串引用。
+    const savedContents = new Map();
 
     function getPresetTransferManager() {
         const context = getContext();
@@ -288,7 +290,14 @@ export function createPresetTransferModule(deps) {
             const manager = getPresetTransferManager();
             for (const [name, document] of [...presetTransferPendingDocuments.entries()]) {
                 const verified = await savePresetTransferDocument(manager, name, document);
-                if (presetTransferPendingDocuments.get(name) !== document) continue;
+                if (presetTransferPendingDocuments.get(name) !== document) {
+                    const originals = savedContents.get(name);
+                    if (originals) for (const entry of presetTransferRecords(verified)) {
+                        if (originals.has(entry.id)) originals.set(entry.id, entry.content);
+                    }
+                    continue;
+                }
+                savedContents.delete(name);
                 presetTransferPendingDocuments.delete(name);
                 if (name === presetTransferSource) {
                     presetTransferSourceEntries = presetTransferRecords(verified);
@@ -559,6 +568,11 @@ export function createPresetTransferModule(deps) {
                 if (item) item.enabled = enabled;
                 else if (enabled) addPresetPromptOrders(document, [{ identifier: id, enabled }]);
             }
+            if (raw.content !== original.raw.content) {
+                if (!savedContents.has(presetName)) savedContents.set(presetName, new Map());
+                const originals = savedContents.get(presetName);
+                if (!originals.has(id)) originals.set(id, original.content);
+            }
             stagePresetDocument(presetName, document);
             presetTransferDraft = null;
             presetTransferError = '';
@@ -642,7 +656,7 @@ export function createPresetTransferModule(deps) {
         if (!draft) return '';
         return `<label class="ctb-field"><span>名称</span><input class="ctb-input" id="ctb-preset-draft-name" value="${escapeHTML(draft.raw?.name || draft.raw?.comment || '')}"></label>
             <label class="ctb-field"><span>角色</span><select class="ctb-input" id="ctb-preset-draft-role"><option value="system"${draft.raw?.role === 'system' ? ' selected' : ''}>system</option><option value="user"${draft.raw?.role === 'user' ? ' selected' : ''}>user</option><option value="assistant"${draft.raw?.role === 'assistant' ? ' selected' : ''}>assistant</option></select></label>
-            <label class="ctb-field"><span>内容</span><textarea class="ctb-input ctb-preset-draft-content" id="ctb-preset-draft-content">${escapeHTML(presetEntryDisplayContent(draft.raw))}</textarea></label>
+            ${renderTextEditor('ctb-preset-draft-content', presetEntryDisplayContent(draft.raw), escapeHTML)}
             <label class="ctb-check"><input type="checkbox" id="ctb-preset-draft-enabled"${draft.enabled !== false ? ' checked' : ''}>加入主发送顺序并启用</label>
             <div class="ctb-inline ctb-preset-draft-actions"><button type="button" class="ctb-button ctb-primary" data-action="save-preset-edit">${saveLabel}</button><button type="button" class="ctb-button" data-action="cancel-preset-edit">放弃本条修改</button></div>`;
     }
@@ -735,6 +749,7 @@ export function createPresetTransferModule(deps) {
         presetTransferLoadRevision += 1;
         presetTransferLoading = false;
         presetTransferPendingDocuments.clear();
+        savedContents.clear();
         presetTransferDraft = null;
         presetTransferSourceEntries = [];
         presetTransferTargetEntries = [];
@@ -840,6 +855,10 @@ export function createPresetTransferModule(deps) {
     }
 
     return {
+        originalContent: () => {
+            const draft = presetTransferDraft;
+            return draft ? savedContents.get(draft.presetName)?.get(draft.id) ?? draft.original.content : '';
+        },
         renderTab: renderPresetTransferTab,
         handleInput,
         handleChange,
