@@ -253,7 +253,6 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         const { rows, books, setup } = editor;
         return `<section class="ctb-bindings">
             <div class="ctb-inline"><button type="button" class="ctb-button" data-action="binding-back">返回</button><strong>全局用书</strong></div>
-            <div class="ctb-hint">所有聊天共用这两本书，条目按聊天分别勾选。这里只列出酒馆全局已开启的世界书。</div>
             ${rows.map(({ slot, title }) => `<label class="ctb-inline ctb-bind-book"><strong>${title}</strong>
                 <select class="ctb-input" aria-label="${title}世界书" data-book-slot="${slot}">
                     <option value="">选择世界书</option>${books.map(book => `<option value="${escapeHTML(book)}"${setup[slot] === book ? ' selected' : ''}>${escapeHTML(book)}</option>`).join('')}
@@ -401,7 +400,7 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         return `<section class="ctb-bindings">
           <div class="ctb-inline ctb-binding-head">
             <button class="ctb-button" type="button" data-action="binding-back">返回</button>
-            <strong>聊天绑定</strong>${deps.infoButton('worldbook-binding')}<span>${escapeHTML(chat)}</span>
+            <strong>聊天绑定</strong><span>${escapeHTML(chat)}</span>
             <button class="ctb-button" type="button" data-action="binding-books" aria-label="更换用书" title="更换用书">更换用书</button>
             <button class="ctb-button ctb-primary-soft" type="button" data-action="binding-assembly" aria-expanded="${Boolean(assembly)}" ${busy || !rows.some(row => row.active) ? 'disabled' : ''}>${assembly ? '收起预览' : '组装预览'}</button>
           </div>
@@ -471,5 +470,5 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         }
     }
 
-    return { render, change, act, switches, preview, lastTriggers: () => lastRound?.chat === currentChat() ? lastRound?.books : null, bindEvents, reset: () => { editor = null; }, destroy: () => disconnect?.() };
+    return { tipKey: () => editor?.setup ? 'bookSetup' : editor ? 'binding' : null, render, change, act, switches, preview, lastTriggers: () => lastRound?.chat === currentChat() ? lastRound?.books : null, bindEvents, reset: () => { editor = null; }, destroy: () => disconnect?.() };
 }

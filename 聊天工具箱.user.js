@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.3.5
+// @version      1.3.6
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
@@ -15,7 +15,7 @@ import { createPostEditModule } from './post-edit.js';
 (function () {
     'use strict';
 
-    const VERSION = '1.3.5';
+    const VERSION = '1.3.6';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
@@ -40,7 +40,6 @@ import { createPostEditModule } from './post-edit.js';
     const panelScrollState = new Map();
     let panelTabsScrollLeft = 0;
     let settingsSaveTimer = null;
-    let infoMessage = null;
     let initAttempts = 0;
     let noticeTimer;
     // Keep plugin notifications inside the toolbox so API/save errors do not
@@ -50,20 +49,17 @@ import { createPostEditModule } from './post-edit.js';
     let panelClosing = false;
     let settings;
 
-    const INFO = Object.freeze({
-        'search-results': '用于查看所有查找结果。点击一条结果可跳到对应楼层，上下按钮可切换当前结果。',
-        'json-readonly': '用于查看消息的完整数据，例如发言者、正文和消息类型；这里只能查找，不能替换。',
-        'export-range': '用于选择导出的楼层范围。两项都留空会导出全部楼层，只填一项则从该楼层开始或到该楼层结束。',
-        'export-tags': '用于只导出指定标签里的文字，例如 content；留空会导出整条消息正文。',
-        'export-epub': '用于把聊天导出为 EPUB 电子书，每条消息会成为一个章节。',
-        'undo': '用于撤销本次打开页面后的最后一次查找替换操作；刷新页面后撤销记录会清空。',
-        'post-edit-overview': '用于修订一个 AI 楼层的词句。生成后可以逐段审核，采用的内容才会写回聊天。',
-        'post-edit-scope': '用于指定要修订的正文标签。填写 content 时，只处理 <content> 标签内的文字；留空则处理整条正文。',
-        'channel-main': '选择“跟随酒馆主接口”会使用酒馆当前连接；选择自定义渠道则使用单独填写的地址、密钥和模型。',
-        'worldbook-binding': '用书全局设置一次，条目按聊天分别勾选。人设合并到用户描述，触发的家人合并在角色定义后、优先级 300。勾选 0 条表示全关，取消绑定则跟随全局。',
-        'if-branch-scope': '先从开场词库选择一条指令建立临时 IF 支线，然后直接在酒馆主聊天中连续对话。结束时可收藏并删除整条支线、仅删除，或保留为主线。',
-        'worldbook-save': '选书框旁的“刷新”可重新读取当前世界书。“⋯”里有双书对比、批量编辑和书籍管理。“聊天绑定”可为当前聊天选择人设和家人条目。“模拟”按最近两层估算，“上轮触发”列出酒馆上轮实际激活的条目。“对照”可边看已保存的原文边编辑。点底部“现在保存”写入文件。',
-        'preset-transfer': '用于查看、编辑、复制或移动预设条目。勾选“对照”可边看上次保存的原文边编辑。所有修改先暂存在工具箱中，可点击“现在保存”一次写入；关闭工具箱时也会询问是否保存。双预设模式可进入纯差异视图，只显示同名但正文、角色或启用状态不同的条目。',
+    const PAGE_TIPS = Object.freeze({
+        search: '替换后记得保存，关闭会丢弃暂存。',
+        json: '完整消息 JSON 只能查找，不能替换。',
+        worldbook: '“模拟”看最近两层；“上轮触发”看酒馆实际命中的条目。',
+        bookSetup: '先在酒馆全局开启用书，条目按聊天单独勾选。',
+        binding: '选 0 条表示全关；取消勾选则跟随全局。',
+        compareBooks: '只显示同名条目的差异，覆盖会直接保存目标书。',
+        'if-branch': '支线可聊多轮，结束时再选收藏、删除或保留。',
+        'post-edit': '楼层留空读最新回复，标签留空改整条正文。',
+        export: '范围留空导出全部；多个标签用逗号分隔。',
+        'preset-transfer': '勾选条目再复制或移动，可立即保存或关闭时保存。',
     });
 
     function defaults() {
@@ -88,7 +84,6 @@ import { createPostEditModule } from './post-edit.js';
                 systemPrompt: defaultPostEditSystemPrompt(),
                 rules: '',
                 selectedPresetId: '',
-                presetName: '',
                 presets: [],
             },
             ifBranch: {
@@ -204,15 +199,20 @@ import { createPostEditModule } from './post-edit.js';
         settingsSaveTimer = null;
         try {
             const context = getContext();
-            const stored = context.extensionSettings[STORAGE_KEY] || {};
+            const stored = context.extensionSettings[STORAGE_KEY];
             const { channelId, systemPrompt, rules, presets } = settings.postEdit;
             context.extensionSettings[STORAGE_KEY] = {
                 ai: { channels: settings.ai.channels.map(normalizeSavedChannel).filter(Boolean) },
                 postEdit: { channelId, systemPrompt, rules, presets: deepClone(presets) },
                 bindingBooks: settings.bindingBooks,
-                ifBranch: saveLibrary || !stored.ifBranch ? deepClone(settings.ifBranch) : stored.ifBranch,
+                ifBranch: saveLibrary || !stored?.ifBranch ? deepClone(settings.ifBranch) : stored.ifBranch,
             };
-            context.saveSettingsDebounced();
+            try {
+                context.saveSettingsDebounced();
+            } catch (error) {
+                context.extensionSettings[STORAGE_KEY] = stored;
+                throw error;
+            }
             return true;
         } catch (error) {
             notify(`保存工具箱设置失败：${error.message}`, 'error');
@@ -247,20 +247,6 @@ import { createPostEditModule } from './post-edit.js';
 
     function defaultPostEditSystemPrompt() {
         return '你是中文文学文本的词句修订器。逐段检查正文，只修改词句表达，不续写剧情，不新增或删减事实、人物、事件、对白含义与段落顺序。对每一段都给出修改原因，并返回可直接替换的完整修订正文。只输出 JSON，不输出 Markdown。';
-    }
-
-    function infoButton(key, extraClass = '', inline = false) {
-        const className = `ctb-info${extraClass ? ` ${extraClass}` : ''}`;
-        const expanded = infoMessage === key;
-        if (inline) {
-            return `<span class="${className}" data-action="show-info" data-info-key="${key}" role="button" tabindex="0" aria-expanded="${expanded}" aria-label="${expanded ? '关闭说明' : '显示说明'}" title="${expanded ? '关闭说明' : '显示说明'}"><span aria-hidden="true">i</span></span>`;
-        }
-        return `<button type="button" class="${className}" data-action="show-info" data-info-key="${key}" aria-expanded="${expanded}" aria-label="${expanded ? '关闭说明' : '显示说明'}" title="${expanded ? '关闭说明' : '显示说明'}"><span aria-hidden="true">i</span></button>`;
-    }
-
-    function renderInfoPopup() {
-        if (!infoMessage || !INFO[infoMessage]) return '';
-        return `<div class="ctb-info-popup" role="status"><span>${escapeHTML(INFO[infoMessage])}</span><button type="button" data-action="close-info" aria-label="关闭说明">×</button></div>`;
     }
 
     function renderTransientNotice() {
@@ -324,7 +310,7 @@ import { createPostEditModule } from './post-edit.js';
         if (pendingDialog) cancelPendingDialog();
         return new Promise((resolve) => {
             pendingDialog = { ...options, kind: options.kind === 'prompt' ? 'prompt' : 'confirm', resolve };
-            renderPanel();
+            renderPanel({ openingDialog: true });
         });
     }
 
@@ -600,7 +586,6 @@ import { createPostEditModule } from './post-edit.js';
             if (typeof presetDecision === 'function') presetDecision();
             searchExport.onPanelClosed();
             worldbook.onPanelClosed();
-            infoMessage = null;
             transientNotice = null;
             cancelPendingDialog();
             rememberPanelScroll();
@@ -645,7 +630,6 @@ import { createPostEditModule } from './post-edit.js';
         renderPanel,
         closePanel,
         getRoot: () => root,
-        infoButton,
         requestDialog,
     });
 
@@ -675,7 +659,6 @@ import { createPostEditModule } from './post-edit.js';
         notify,
         renderPanel,
         escapeHTML,
-        infoButton,
         requestDialog,
         defaultPostEditSystemPrompt,
     });
@@ -703,7 +686,6 @@ import { createPostEditModule } from './post-edit.js';
         notify,
         download,
         escapeHTML,
-        infoButton,
         requestDialog,
         renderPanel,
         isPanelTabActive: (tab) => Boolean(root && !root.hidden && activeTab === tab),
@@ -743,7 +725,6 @@ import { createPostEditModule } from './post-edit.js';
         messageId,
         messageName,
         messageText,
-        infoButton,
         countNonWhitespaceCharacters,
     });
 
@@ -756,7 +737,6 @@ import { createPostEditModule } from './post-edit.js';
         renderPanel,
         getRoot: () => root,
         escapeHTML,
-        infoButton,
         requestDialog,
         requestSaveBeforeClose,
     });
@@ -811,8 +791,10 @@ import { createPostEditModule } from './post-edit.js';
         }
     }
 
-    function renderPanel({ remember = true } = {}) {
+    function renderPanel({ remember = true, openingDialog = false } = {}) {
         if (destroyed || !root || root.hidden) return;
+        // 弹窗关闭后会统一重绘，异步加载完成时不打断正在输入的名称。
+        if (pendingDialog?.kind === 'prompt' && !openingDialog) return;
         // 让迟到的读取结果等到放大编辑结束，避免重绘时丢失尚未确认的输入。
         const editor = root.querySelector('.ctb-zoom[open]');
         if (editor) {
@@ -827,16 +809,31 @@ import { createPostEditModule } from './post-edit.js';
             ? panels[activeTab].renderTab(activeTab)
             : '<div class="ctb-results ctb-results-empty">所有功能都已在 Extensions 设置中关闭；魔法棒入口会继续保留。</div>';
         const tabs = modules.map((module) => `<button type="button" class="ctb-tab${activeTab === module.tab ? ' is-active' : ''}" data-action="tab" data-tab="${module.tab}">${module.label}</button>`).join('');
+        const tip = PAGE_TIPS[panels[activeTab]?.tipKey?.(activeTab) || activeTab];
         const wideManager = activeTab === 'preset-transfer' || (activeTab === 'worldbook' && worldbook.isWide());
         const theme = settings.uiTheme === 'green' ? 'green' : 'blue';
         const nextThemeLabel = theme === 'green' ? '蓝色界面' : '绿色界面';
         root.innerHTML = `<div class="ctb-card ctb-theme-${theme}${wideManager ? ' ctb-card-wide' : ''}" role="dialog" aria-modal="true" aria-label="聊天工具箱" data-ctb-version="${VERSION}">
-            <header class="ctb-header"><div class="ctb-title"><i class="fa-solid fa-toolbox"></i> 聊天工具箱 <small class="ctb-runtime-version">v${VERSION}</small></div><div class="ctb-header-side"><span>${total} 条消息</span><button type="button" class="ctb-theme-toggle" data-action="toggle-ui-theme" title="切换为${nextThemeLabel}" aria-label="切换为${nextThemeLabel}"><i class="fa-solid fa-palette" aria-hidden="true"></i></button><button type="button" class="ctb-close" data-action="close" aria-label="关闭">×</button></div></header>
+            <header class="ctb-header"><div class="ctb-title"><i class="fa-solid fa-toolbox"></i> 聊天工具箱 <small class="ctb-runtime-version">v${VERSION}</small></div><div class="ctb-header-side"><span>${total} 条消息</span>
+                ${tip ? `<button type="button" class="ctb-tip-toggle" data-action="toggle-extra" aria-label="提示" aria-expanded="false" aria-controls="ctb-page-tip">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                        <rect width="16" height="16" rx="4" opacity=".13"/>
+                        <circle cx="8" cy="4.5" r="1.1"/>
+                        <rect x="7" y="7" width="2" height="5.6" rx="1"/>
+                    </svg>
+                </button>` : ''}
+                <button type="button" class="ctb-theme-toggle" data-action="toggle-ui-theme" title="切换为${nextThemeLabel}" aria-label="切换为${nextThemeLabel}"><i class="fa-solid fa-palette" aria-hidden="true"></i></button><button type="button" class="ctb-close" data-action="close" aria-label="关闭">×</button></div></header>
             ${tabs ? `<nav class="ctb-tabs" style="--ctb-tab-count:${Math.min(modules.length, 5)}">${tabs}</nav>` : ''}
-            <main class="ctb-body">${body}${renderInfoPopup()}</main>
+            ${tip ? `<div id="ctb-page-tip" role="status" hidden>${escapeHTML(tip)}</div>` : ''}
+            <main class="ctb-body">${body}</main>
             ${renderTransientNotice()}
             ${renderDialog()}
         </div>${ifBranch.renderReader()}`;
+        const tipTitle = root.querySelector('[data-page-tip]');
+        if (tip && tipTitle) {
+            tipTitle.append(root.querySelector('.ctb-tip-toggle'));
+            tipTitle.after(root.querySelector('#ctb-page-tip'));
+        }
         // 放到滚动区外，手机上也不会遮住末尾的编辑框。
         const saveBar = root.querySelector('.ctb-manager-savebar');
         if (saveBar) saveBar.parentElement.after(saveBar);
@@ -865,6 +862,7 @@ import { createPostEditModule } from './post-edit.js';
         root.addEventListener('input', handleInput);
         root.addEventListener('change', handleChange);
         root.addEventListener('keydown', (event) => {
+            if (event.isComposing || event.keyCode === 229) return;
             if (pendingDialog && event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
@@ -877,7 +875,7 @@ import { createPostEditModule } from './post-edit.js';
                 resolvePendingDialog(0);
                 return;
             }
-            if (event.key === 'Enter' && !event.isComposing) {
+            if (event.key === 'Enter') {
                 const id = event.target.id;
                 if (id === 'ctb-worldbook-search') return worldbook.handleAction('filter-worldbook');
                 if (id === 'ctb-preset-transfer-search') return presetTransfer.handleAction('filter-preset-transfer');
@@ -916,11 +914,8 @@ import { createPostEditModule } from './post-edit.js';
                 return renderPanel();
             case 'close-notice': transientNotice = null; return syncTransientNotice();
             case 'resolve-dialog': return resolvePendingDialog(data.dialogChoice);
-            case 'show-info': infoMessage = infoMessage === data.infoKey ? null : data.infoKey; return renderPanel();
-            case 'close-info': infoMessage = null; return renderPanel();
             case 'tab':
                 rememberPanelScroll(activeTab);
-                infoMessage = null;
                 activeTab = data.tab;
                 return renderPanel({ remember: false });
             default: return panels[activeTab]?.handleAction(action, data, button);

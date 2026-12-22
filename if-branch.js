@@ -24,7 +24,6 @@ export function createIfBranchModule(deps) {
         notify,
         download,
         escapeHTML,
-        infoButton,
         requestDialog,
         renderPanel,
         isPanelTabActive,
@@ -46,20 +45,20 @@ export function createIfBranchModule(deps) {
     function ifFavorites() {
         return Array.isArray(getSettings().ifBranch?.favorites) ? getSettings().ifBranch.favorites : [];
     }
-    
+
     function ifPromptById(id) {
         return ifPrompts().find((item) => item.id === String(id || '')) || null;
     }
-    
+
     function ifFavoriteById(id) {
         return ifFavorites().find((item) => item.id === String(id || '')) || null;
     }
-    
+
     function ifBranchCharacterName() {
         const card = currentCharacterCard();
         return String(card?.name || getContext().name2 || '角色');
     }
-    
+
     function ifBranchMessageRole(message) {
         if (isUserMessage(message)) return 'user';
         if (message?.is_system || message?.role === 'system') return 'system';
@@ -73,19 +72,19 @@ export function createIfBranchModule(deps) {
             text: messageText(message),
         };
     }
-    
+
     function ifBranchMetadata() {
         const metadata = getContext().chatMetadata;
         const branch = metadata?.[IF_BRANCH_META_KEY];
         return branch && typeof branch === 'object' ? branch : null;
     }
-    
+
     function replaceObjectContents(target, source) {
         if (!target || typeof target !== 'object') return;
         Object.keys(target).forEach((key) => delete target[key]);
         Object.assign(target, deepClone(source && typeof source === 'object' ? source : {}));
     }
-    
+
     function ifBranchStartIndex(branch, chat = getChat()) {
         if (!branch) return -1;
         const isStart = message => message?.extra?.[IF_BRANCH_MESSAGE_KEY] === branch.id
@@ -108,11 +107,11 @@ export function createIfBranchModule(deps) {
             characters: messages.reduce((sum, message) => sum + countNonWhitespaceCharacters(messageText(message)), 0),
         };
     }
-    
+
     function branchWait(milliseconds) {
         return new Promise((resolve) => host.setTimeout(resolve, milliseconds));
     }
-    
+
     function setHostChatInput(value, { focus = true } = {}) {
         const input = doc.querySelector('#send_textarea');
         if (!input) return null;
@@ -122,7 +121,7 @@ export function createIfBranchModule(deps) {
         if (focus) input.focus?.();
         return input;
     }
-    
+
     function beginNewIfPrompt() {
         ifPromptEditor = {
             isNew: true,
@@ -130,19 +129,19 @@ export function createIfBranchModule(deps) {
         };
         renderPanel();
     }
-    
+
     function beginEditIfPrompt(id) {
         const prompt = ifPromptById(id);
         if (!prompt) return notify('找不到这条 IF 开场词', 'error');
         ifPromptEditor = { isNew: false, draft: deepClone(prompt) };
         renderPanel();
     }
-    
+
     function cancelIfPromptEditor() {
         ifPromptEditor = null;
         renderPanel();
     }
-    
+
     function saveIfPromptEditor() {
         const draft = normalizeIfPrompt(ifPromptEditor?.draft);
         if (!draft) return notify('请填写开场词名称和完整指令', 'warning');
@@ -160,7 +159,7 @@ export function createIfBranchModule(deps) {
         renderPanel();
         notify('IF 开场词已保存', 'success');
     }
-    
+
     async function deleteIfPrompt(id) {
         const prompt = ifPromptById(id);
         if (!prompt) return;
@@ -176,14 +175,14 @@ export function createIfBranchModule(deps) {
         saveSettings();
         renderPanel();
     }
-    
+
     function fillIfPrompt(id) {
         const prompt = ifPromptById(id);
         if (!prompt) return notify('找不到这条 IF 开场词', 'error');
         if (!setHostChatInput(prompt.content)) return notify('当前页面没有找到酒馆聊天输入框', 'error');
         notify('开场词已填入酒馆聊天框，你可以继续修改后自行发送', 'success');
     }
-    
+
     function snapshotIfBranchCheckpoint() {
         const context = getContext();
         const metadata = deepClone(context.chatMetadata || {});
@@ -193,7 +192,7 @@ export function createIfBranchModule(deps) {
             globalVariables: deepClone(context.extensionSettings?.variables?.global || {}),
         };
     }
-    
+
     function restoreIfBranchCheckpoint(branch) {
         const context = getContext();
         const checkpoint = branch?.checkpoint;
@@ -207,7 +206,7 @@ export function createIfBranchModule(deps) {
             context.saveSettingsDebounced?.();
         }
     }
-    
+
     async function startIfBranch(promptId) {
         if (ifBranchStarting || ifBranchFinishing) return notify('IF 支线正在开始，请稍候', 'info');
         if (ifBranchMetadata()) return notify('当前聊天已有一条进行中的 IF 支线，请先处理它', 'warning');
@@ -226,7 +225,7 @@ export function createIfBranchModule(deps) {
             });
             if (!confirmed) return;
         }
-    
+
         if (origin !== chatKey() || ifBranchMetadata() || isHostGenerationBusy()) return notify('聊天状态已变化，请重新开始', 'warning');
         const context = getContext();
         const chat = getChat();
@@ -243,14 +242,14 @@ export function createIfBranchModule(deps) {
             startIndex: baseLength,
             checkpoint: snapshotIfBranchCheckpoint(),
         };
-    
+
         try {
             ifBranchStarting = true;
             context.chatMetadata[IF_BRANCH_META_KEY] = branch;
             renderPanel();
             setHostChatInput(prompt.content, { focus: false });
             send.click();
-    
+
             let firstIndex = -1;
             for (let attempt = 0; attempt < 50; attempt += 1) {
                 if (ifBranchMetadata() !== branch) throw new Error('聊天已变化，已停止标记支线');
@@ -281,7 +280,7 @@ export function createIfBranchModule(deps) {
             renderPanel();
         }
     }
-    
+
     function scheduleBranchRefresh() {
         if (ifBranchStarting || ifBranchFinishing || !isPanelTabActive('if-branch')) return;
         host.clearTimeout(refreshTimer);
@@ -300,7 +299,7 @@ export function createIfBranchModule(deps) {
         }
         ifBranchEventBindings = [];
     }
-    
+
     function bindIfBranchEvents() {
         unbindIfBranchEvents();
         const context = getContext();
@@ -333,7 +332,7 @@ export function createIfBranchModule(deps) {
             messages: snapshot.messages.map(ifBranchStoredMessage),
         });
     }
-    
+
     async function finishIfBranch(mode) {
         if (ifBranchStarting || ifBranchFinishing) return;
         const snapshot = currentIfBranchSnapshot();
@@ -352,7 +351,7 @@ export function createIfBranchModule(deps) {
             danger: mode === 'discard',
         });
         if (!confirmed) return;
-    
+
         const { branch, startIndex, messages } = snapshot;
         const context = getContext();
         const chat = context.chat;
@@ -413,7 +412,7 @@ export function createIfBranchModule(deps) {
         renderPanel();
         notify('异常支线标记已清除', 'success');
     }
-    
+
     function ifFavoriteTranscript(favorite) {
         return favorite.messages.map((message, index) => {
             const role = message.role === 'user' ? 'USER' : message.role === 'system' ? 'SYSTEM' : 'ASSISTANT';
@@ -421,11 +420,11 @@ export function createIfBranchModule(deps) {
             return `${index + 1}. ${role}${name}\n${message.text}`;
         }).join('\n\n');
     }
-    
+
     function ifFavoriteCharacters(favorite) {
         return favorite.messages.reduce((sum, message) => sum + countNonWhitespaceCharacters(message.text), 0);
     }
-    
+
     async function copyIfFavorite(id) {
         const favorite = ifFavoriteById(id);
         if (!favorite) return notify('找不到这条收藏', 'error');
@@ -436,7 +435,7 @@ export function createIfBranchModule(deps) {
             notify('复制失败，请在阅读界面手动选择文字', 'error');
         }
     }
-    
+
     function exportIfFavorite(id) {
         const favorite = ifFavoriteById(id);
         if (!favorite) return notify('找不到这条收藏', 'error');
@@ -444,7 +443,7 @@ export function createIfBranchModule(deps) {
         const header = `${favorite.title}\n角色：${favorite.character || '未记录'}\n原聊天：${favorite.chat || '未记录'}\n收藏时间：${favorite.createdAt || ''}\n楼层：${favorite.messages.length}\n正文字数：${ifFavoriteCharacters(favorite)}\n\n`;
         download(header + ifFavoriteTranscript(favorite), `${safe}.txt`);
     }
-    
+
     async function renameIfFavorite(id) {
         const favorite = ifFavoriteById(id);
         if (!favorite) return notify('找不到这条收藏', 'error');
@@ -463,7 +462,7 @@ export function createIfBranchModule(deps) {
         saveSettings();
         renderPanel();
     }
-    
+
     async function deleteIfFavorite(id) {
         const favorite = ifFavoriteById(id);
         if (!favorite) return;
@@ -479,7 +478,7 @@ export function createIfBranchModule(deps) {
         saveSettings();
         renderPanel();
     }
-    
+
     function renderIfBranchReader() {
         const favorite = ifFavoriteById(ifBranchReader?.favoriteId);
         if (!favorite) return '';
@@ -495,7 +494,7 @@ export function createIfBranchModule(deps) {
             </div>
         </div>`;
     }
-    
+
     function renderIfPromptEditor() {
         const editor = ifPromptEditor;
         if (!editor) return '';
@@ -508,7 +507,7 @@ export function createIfBranchModule(deps) {
             <div class="ctb-inline ctb-if-editor-actions"><button type="button" class="ctb-button ctb-primary" data-action="save-if-prompt">保存</button><button type="button" class="ctb-button" data-action="cancel-if-prompt">取消</button>${editor.isNew ? '' : `<button type="button" class="ctb-button ctb-danger" data-action="delete-if-prompt" data-if-prompt-id="${escapeHTML(draft.id)}">删除</button>`}</div>
         </section>`;
     }
-    
+
     function renderActiveIfBranch() {
         const snapshot = currentIfBranchSnapshot();
         if (!snapshot) return '';
@@ -525,7 +524,7 @@ export function createIfBranchModule(deps) {
             <div class="ctb-if-finish-actions"><button type="button" class="ctb-button ctb-primary" data-action="finish-if-collect"${snapshot.layers && !ifBranchStarting ? '' : ' disabled'}>收藏并删除支线</button><button type="button" class="ctb-button ctb-danger" data-action="finish-if-discard"${snapshot.layers && !ifBranchStarting ? '' : ' disabled'}>仅删除支线</button><button type="button" class="ctb-button" data-action="finish-if-keep"${ifBranchStarting ? ' disabled' : ''}>保留为主线</button></div>
         </section>`;
     }
-    
+
     function renderIfPrompts() {
         if (ifPromptEditor) return renderIfPromptEditor();
         const active = Boolean(ifBranchMetadata());
@@ -536,7 +535,7 @@ export function createIfBranchModule(deps) {
         </article>`).join('');
         return `<section class="ctb-section"><div class="ctb-if-list">${rows || '<div class="ctb-results ctb-results-empty">还没有开场词。先新建一条完整的 user 指令。</div>'}</div></section>`;
     }
-    
+
     function renderIfFavorites() {
         const rows = ifFavorites().map((favorite) => {
             const date = favorite.createdAt ? new Date(favorite.createdAt).toLocaleString() : '';
@@ -544,10 +543,10 @@ export function createIfBranchModule(deps) {
         }).join('');
         return `<section class="ctb-section"><div class="ctb-section-title"><span>支线收藏夹</span><span>${ifFavorites().length} 条</span></div><div class="ctb-if-list">${rows || '<div class="ctb-results ctb-results-empty">还没有收藏的 IF 支线。</div>'}</div></section>`;
     }
-    
+
     function renderIfBranchTab() {
         return `${renderActiveIfBranch()}
-            <div class="ctb-inline ctb-if-tabs"><button type="button" class="ctb-scope${ifBranchLibraryView === 'prompts' ? ' is-active' : ''}" data-action="set-if-library-view" data-if-view="prompts">开场词库</button><button type="button" class="ctb-scope${ifBranchLibraryView === 'favorites' ? ' is-active' : ''}" data-action="set-if-library-view" data-if-view="favorites">收藏夹</button>${infoButton('if-branch-scope')}
+            <div class="ctb-inline ctb-if-tabs"><button type="button" class="ctb-scope${ifBranchLibraryView === 'prompts' ? ' is-active' : ''}" data-action="set-if-library-view" data-if-view="prompts">开场词库</button><button type="button" class="ctb-scope${ifBranchLibraryView === 'favorites' ? ' is-active' : ''}" data-action="set-if-library-view" data-if-view="favorites">收藏夹</button>
             ${ifBranchLibraryView === 'prompts' && !ifPromptEditor ? '<button type="button" class="ctb-button ctb-primary" data-action="new-if-prompt"><i class="fa-solid fa-plus"></i> 新建</button>' : ''}</div>
             ${ifBranchLibraryView === 'favorites' ? renderIfFavorites() : renderIfPrompts()}`;
     }

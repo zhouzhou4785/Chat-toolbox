@@ -5,7 +5,7 @@ export function createPostEditModule(deps) {
         escapeRegex, normalizeBlankLines, saveChat, verifySavedEntries,
         refreshVisibleMessage, emitMessageEdited, emitMessageUpdated,
         rememberUndo, saveSettings, scheduleSettingsSave, flushSettingsSave,
-        notify, renderPanel, escapeHTML, infoButton, requestDialog, defaultPostEditSystemPrompt,
+        notify, renderPanel, escapeHTML, requestDialog, defaultPostEditSystemPrompt,
     } = deps;
     const AI_REQUEST_TIMEOUT_SEC = aiRequestTimeoutSec;
 
@@ -24,7 +24,7 @@ export function createPostEditModule(deps) {
         }
         return null;
     }
-    
+
     function assistantAtFloor(value) {
         const wanted = String(value ?? '').trim();
         if (!wanted) return latestAssistant();
@@ -38,7 +38,7 @@ export function createPostEditModule(deps) {
         }
         return null;
     }
-    
+
     function postEditTagMatch(text, rawTag) {
         const tag = String(rawTag || '').trim().replace(/^<|>$/g, '');
         if (!tag) return { tag, innerStart: 0, innerEnd: text.length, content: text };
@@ -55,7 +55,7 @@ export function createPostEditModule(deps) {
             content: match[1],
         };
     }
-    
+
     function preparePostEditFloor({ silent = false } = {}) {
         const selected = assistantAtFloor(getSettings().postEdit.floor);
         if (!selected) {
@@ -90,7 +90,7 @@ export function createPostEditModule(deps) {
             return false;
         }
     }
-    
+
     function textFromValue(value, seen = new Set(), depth = 0) {
         if (typeof value === 'string') return value;
         if (value === null || value === undefined || depth > 6) return '';
@@ -115,13 +115,13 @@ export function createPostEditModule(deps) {
         }
         return parts.join('\n');
     }
-    
+
     function apiOutputText(json) {
         const text = textFromValue(json).trim();
         if (text) return text;
         throw new Error('API 响应中没有找到可用文本');
     }
-    
+
     function makeChannel(name = '自定义渠道') {
         return {
             id: `channel-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -135,16 +135,16 @@ export function createPostEditModule(deps) {
             timeoutSec: AI_REQUEST_TIMEOUT_SEC,
         };
     }
-    
+
     function channelById(id) {
         return getSettings().ai?.channels?.find((channel) => channel.id === id) || null;
     }
-    
+
     function channelDraftById(id) {
         if (channelEditor?.draft?.id === id) return channelEditor.draft;
         return channelById(id);
     }
-    
+
     function beginNewChannel() {
         channelEditor = {
             isNew: true,
@@ -152,14 +152,29 @@ export function createPostEditModule(deps) {
         };
         renderPanel();
     }
-    
+
     function beginEditChannel(channelId) {
         const channel = channelById(channelId);
         if (!channel) return;
         channelEditor = { isNew: false, draft: deepClone(channel) };
         renderPanel();
     }
-    
+
+    function savePostEditSettings({ channels, ...changes }) {
+        const { ai, postEdit } = getSettings();
+        const previous = { ...postEdit };
+        const previousChannels = ai.channels;
+        Object.assign(postEdit, changes);
+        if (channels) ai.channels = channels;
+        const saved = saveSettings();
+        if (!saved) {
+            Object.assign(postEdit, previous);
+            ai.channels = previousChannels;
+        } else if (channels) channelEditor = null;
+        renderPanel();
+        return saved;
+    }
+
     function saveChannelEditor() {
         if (!channelEditor?.draft) return;
         const draft = channelEditor.draft;
@@ -167,30 +182,23 @@ export function createPostEditModule(deps) {
         draft.url = String(draft.url || '').trim();
         if (!draft.name) return notify('请填写渠道名称', 'warning');
         if (!draft.url) return notify('请填写 API 地址', 'warning');
-        if (channelEditor.isNew) getSettings().ai.channels.push(deepClone(draft));
-        else {
-            const index = getSettings().ai.channels.findIndex((channel) => channel.id === draft.id);
-            if (index < 0) return notify('要保存的渠道已经不存在', 'error');
-            getSettings().ai.channels.splice(index, 1, deepClone(draft));
-        }
-        getSettings().postEdit.channelId = draft.id;
-        const name = draft.name;
-        channelEditor = null;
-        saveSettings();
-        renderPanel();
-        notify(`渠道“${name}”已保存`, 'success');
+        const channels = getSettings().ai.channels.slice();
+        const index = channelEditor.isNew ? channels.length : channels.findIndex(item => item.id === draft.id);
+        if (index < 0) return notify('要保存的渠道已经不存在', 'error');
+        channels[index] = deepClone(draft);
+        if (savePostEditSettings({ channels, channelId: draft.id })) notify(`渠道“${draft.name}”已保存`, 'success');
     }
-    
+
     function cancelChannelEditor() {
         channelEditor = null;
         renderPanel();
     }
-    
+
     function selectedChannel() {
         const id = getSettings().postEdit?.channelId || 'main';
         return id === 'main' ? null : channelById(id);
     }
-    
+
     function normalizeProxyUrl(value) {
         let url = String(value || '').trim().replace(/\/+$/, '');
         url = url.replace(/\/chat\/completions$/i, '');
@@ -201,7 +209,7 @@ export function createPostEditModule(deps) {
         } catch (_) {}
         return url;
     }
-    
+
     function stRequestHeaders() {
         const context = getContext();
         try {
@@ -210,7 +218,7 @@ export function createPostEditModule(deps) {
         } catch (_) {}
         return { 'Content-Type': 'application/json' };
     }
-    
+
     async function waitForGeneration(promise) {
         let timer;
         try {
@@ -224,7 +232,7 @@ export function createPostEditModule(deps) {
             host.clearTimeout(timer);
         }
     }
-    
+
     async function stProxyJson(path, body, { timeoutSec = AI_REQUEST_TIMEOUT_SEC } = {}) {
         const Controller = host.AbortController || globalThis.AbortController;
         const controller = typeof Controller === 'function' ? new Controller() : null;
@@ -256,7 +264,7 @@ export function createPostEditModule(deps) {
             if (timer) host.clearTimeout(timer);
         }
     }
-    
+
     async function emitChatCompletionSettingsReady(requestBody) {
         const context = getContext();
         const readyType = context.eventTypes?.CHAT_COMPLETION_SETTINGS_READY || context.event_types?.CHAT_COMPLETION_SETTINGS_READY;
@@ -264,7 +272,7 @@ export function createPostEditModule(deps) {
             await context.eventSource.emit(readyType, requestBody);
         }
     }
-    
+
     async function callAiText(messages) {
         const channel = selectedChannel();
         if (!channel) {
@@ -304,7 +312,7 @@ export function createPostEditModule(deps) {
         });
         return apiOutputText(json);
     }
-    
+
     async function fetchChannelModels(channelId) {
         const channel = channelDraftById(channelId);
         if (!channel || channelLoadingId) return;
@@ -329,27 +337,29 @@ export function createPostEditModule(deps) {
             renderPanel();
         }
     }
-    
-    function savePostEditPreset() {
+
+    async function savePostEditPreset() {
         const config = getSettings().postEdit;
-        const name = String(config.presetName || '').trim();
         const rules = String(config.rules || '').trim();
-        if (!name) return notify('请先填写预设名称', 'warning');
         if (!rules) return notify('修改规则为空，不能保存预设', 'warning');
-        let preset = config.presets.find((item) => item.id === config.selectedPresetId);
-        if (!preset) {
-            preset = { id: `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`, name, rules };
-            config.presets.push(preset);
-            config.selectedPresetId = preset.id;
-        } else {
-            preset.name = name;
-            preset.rules = rules;
-        }
-        saveSettings();
-        renderPanel();
-        notify(`规则预设“${name}”已保存`, 'success');
+        const preset = config.presets.find(item => item.id === config.selectedPresetId);
+        const result = await requestDialog({
+            kind: 'prompt',
+            title: preset ? '更新规则预设' : '保存规则预设',
+            label: '预设名称',
+            value: preset?.name || '',
+            placeholder: '例如：日常润色',
+            confirmLabel: '保存',
+        });
+        if (result == null) return;
+        const name = result.trim();
+        if (!name) return notify('请填写预设名称', 'warning');
+        const id = preset?.id ?? `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+        const next = { id, name, rules };
+        const presets = preset ? config.presets.map(item => item === preset ? next : item) : [...config.presets, next];
+        if (savePostEditSettings({ presets, selectedPresetId: id })) notify(`规则预设“${name}”已保存`, 'success');
     }
-    
+
     async function deletePostEditPreset() {
         const config = getSettings().postEdit;
         const index = config.presets.findIndex((item) => item.id === config.selectedPresetId);
@@ -362,13 +372,9 @@ export function createPostEditModule(deps) {
             danger: true,
         });
         if (!confirmed) return;
-        config.presets.splice(index, 1);
-        config.selectedPresetId = '';
-        config.presetName = '';
-        saveSettings();
-        renderPanel();
+        savePostEditSettings({ presets: config.presets.filter((_, i) => i !== index), selectedPresetId: '' });
     }
-    
+
     function cleanPostEditOutput(value) {
         const text = String(value ?? '').trim().replace(/^```(?:\w+)?\s*/i, '').replace(/\s*```$/, '').trim();
         return normalizeBlankLines(text);
@@ -381,7 +387,7 @@ export function createPostEditModule(deps) {
     function postEditParagraphId(number) {
         return `P${String(Math.max(1, Number(number) || 1)).padStart(4, '0')}`;
     }
-    
+
     function postEditParagraphRecords(value) {
         return postEditParagraphs(value).map((text, index) => ({
             id: postEditParagraphId(index + 1),
@@ -389,13 +395,13 @@ export function createPostEditModule(deps) {
             text,
         }));
     }
-    
+
     function postEditComparableText(value) {
         return normalizeBlankLines(String(value ?? ''))
             .replace(/\u00a0/g, ' ')
             .trim();
     }
-    
+
     function resolvePostEditParagraph(item, index, records, byText) {
         const id = typeof item === 'string' ? index + 1
             : item?.id ?? item?.paragraph_id ?? item?.paragraphId ?? item?.paragraph ?? item?.index ?? item?.paragraph_number;
@@ -429,13 +435,13 @@ export function createPostEditModule(deps) {
         append(source.length);
         return { source, ranges };
     }
-    
+
     function postEditReplacementForRange(review, originalParagraphs) {
         const paragraph = Number(review?.paragraph);
         const replacement = String(review?.replacement ?? '').replace(/\r\n?/g, '\n').trim();
         const pieces = postEditParagraphs(replacement);
         if (pieces.length <= 1) return replacement;
-    
+
         // Some models ignore the requested schema and put a complete revised
         // body into one paragraph's replacement.  Extracting the matching
         // paragraph is safe only when all surrounding paragraphs are still
@@ -448,7 +454,7 @@ export function createPostEditModule(deps) {
         }
         throw new Error(`P${paragraph} 的修改结果包含 ${pieces.length} 个段落，已阻止写入；请把“修改后”编辑为单个完整段落后再采用`);
     }
-    
+
     function parsePostEditResult(value, originalContent) {
         const records = postEditParagraphRecords(originalContent);
         const originalParagraphs = records.map((record) => record.text);
@@ -516,11 +522,11 @@ export function createPostEditModule(deps) {
             },
         ];
     }
-    
+
     function countCharacters(value) {
         return Array.from(String(value ?? '')).length;
     }
-    
+
     function buildPromptPreview(messages) {
         const items = Array.isArray(messages) ? messages : [];
         const texts = items.map((message) => textFromValue(message?.content));
@@ -529,7 +535,7 @@ export function createPostEditModule(deps) {
             characters: texts.reduce((total, text) => total + countCharacters(text), 0),
         };
     }
-    
+
     // Models often wrap JSON in prose or a Markdown fence. Extract one
     // balanced JSON value before giving up so a harmless wrapper does not
     // turn a valid edit into an apparent API failure.
@@ -567,7 +573,7 @@ export function createPostEditModule(deps) {
         }
         return null;
     }
-    
+
     function draftIsCurrent(draft) {
         const config = getSettings().postEdit;
         return draft && draft === postEditDraft && getChat()[draft.rawIndex] === draft.message
@@ -586,7 +592,7 @@ export function createPostEditModule(deps) {
             renderPanel();
         }
     }
-    
+
     async function runPostEdit() {
         if (postEditLoading) return;
         const draft = postEditDraft;
@@ -614,7 +620,7 @@ export function createPostEditModule(deps) {
             renderPanel();
         }
     }
-    
+
     async function applyPostEdit() {
         if (postEditLoading) return;
         const draft = postEditDraft;
@@ -705,13 +711,14 @@ export function createPostEditModule(deps) {
             </div>` : '';
         const summary = current ? `<div class="ctb-channel-summary"><div><strong>${escapeHTML(current.name || '未命名渠道')}</strong><small>${escapeHTML([current.model || '未选择模型', (() => { try { return new URL(normalizeProxyUrl(current.url)).host; } catch (_) { return current.url || '未填写地址'; } })()].join(' · '))}</small></div><button type="button" class="ctb-button" data-action="edit-channel" data-channel-id="${escapeHTML(current.id)}"><i class="fa-solid fa-pen"></i> 编辑</button></div>` : '';
         return `
-            <div class="ctb-inline ctb-channel-picker">
-                <select class="ctb-input" id="ctb-postEdit-channel">${options}</select>
-                <button type="button" class="ctb-button" data-action="add-channel"><i class="fa-solid fa-plus"></i> 新渠道</button>
+            <div class="ctb-param-row">
+                <strong>渠道</strong>
+                <select class="ctb-input" id="ctb-postEdit-channel" aria-label="生成渠道">${options}</select>
+                <button type="button" class="ctb-text-action" data-action="add-channel"><i class="fa-solid fa-plus"></i> 新渠道</button>
             </div>
             ${editorForm || summary}`;
     }
-    
+
     function renderPostEditParagraphPreview(paragraphs, changedParagraphs, revised = false) {
         if (!paragraphs.length) return '<em>（空）</em>';
         return paragraphs.map((paragraph, index) => {
@@ -719,7 +726,7 @@ export function createPostEditModule(deps) {
             return `<span${changed}>${escapeHTML(revised ? changedParagraphs.get(index + 1) ?? paragraph : paragraph)}</span>`;
         }).join('\n\n');
     }
-    
+
     function renderPostEditTab() {
         const config = getSettings().postEdit;
         const draft = postEditDraft;
@@ -744,14 +751,16 @@ export function createPostEditModule(deps) {
         </section>` : '';
         return `
             <section class="ctb-section">
-                <div class="ctb-section-title">AI 词句修改 ${infoButton('post-edit-overview')}</div>
+                <div class="ctb-section-title" data-page-tip>AI 词句修改</div>
             </section>
             <section class="ctb-section">
-                <div class="ctb-section-title">楼层与正文标签 ${infoButton('post-edit-scope')}</div>
-                <div class="ctb-inline"><input class="ctb-input" id="ctb-post-edit-floor" type="number" min="0" placeholder="楼层号（留空=最新 AI）" value="${escapeHTML(config.floor || '')}"><input class="ctb-input" id="ctb-post-edit-tag" placeholder="留空处理整条正文" value="${escapeHTML(config.tag ?? 'content')}"><button type="button" class="ctb-button" data-action="prepare-post-edit">读取楼层</button></div>
-            </section>
-            <section class="ctb-section">
-                <div class="ctb-section-title">生成渠道 ${infoButton('channel-main')}</div>
+                <div class="ctb-param-row ctb-post-scope">
+                    <strong>楼层</strong>
+                    <input class="ctb-input ctb-value" id="ctb-post-edit-floor" type="number" min="0" aria-label="楼层号" placeholder="最新 AI" value="${escapeHTML(config.floor || '')}">
+                    <label for="ctb-post-edit-tag">标签</label>
+                    <input class="ctb-input ctb-value" id="ctb-post-edit-tag" aria-label="正文标签" placeholder="整条正文" value="${escapeHTML(config.tag ?? 'content')}">
+                    <button type="button" class="ctb-text-action" data-action="prepare-post-edit">读取楼层</button>
+                </div>
                 ${renderChannelSettings()}
             </section>
             <details class="ctb-section ctb-system-editor">
@@ -759,8 +768,12 @@ export function createPostEditModule(deps) {
                 <textarea class="ctb-input ctb-textarea ctb-system-prompt" id="ctb-post-edit-system" placeholder="控制模型输出格式和修改边界">${escapeHTML(typeof config.systemPrompt === 'string' ? config.systemPrompt : defaultPostEditSystemPrompt())}</textarea>
             </details>
             <section class="ctb-section">
-                <div class="ctb-section-title">用户修改规则</div>
-                <div class="ctb-inline ctb-preset-row"><select class="ctb-input" id="ctb-post-edit-preset">${presetOptions}</select><input class="ctb-input" id="ctb-post-edit-preset-name" placeholder="预设名称" value="${escapeHTML(config.presetName || '')}"><button type="button" class="ctb-button" data-action="save-post-preset">保存预设</button><button type="button" class="ctb-button ctb-danger" data-action="delete-post-preset"${config.selectedPresetId ? '' : ' disabled'}>删除</button></div>
+                <div class="ctb-param-row ctb-preset-row">
+                    <strong>修改规则</strong>
+                    <select class="ctb-input" id="ctb-post-edit-preset" aria-label="规则预设">${presetOptions}</select>
+                    <button type="button" class="ctb-text-action" data-action="save-post-preset">保存预设</button>
+                    ${config.selectedPresetId ? '<button type="button" class="ctb-text-action ctb-remove-rule" data-action="delete-post-preset">删除</button>' : ''}
+                </div>
                 <textarea class="ctb-input ctb-textarea" id="ctb-post-edit-rules" placeholder="例如：减少套话和重复比喻，保持剧情、事实和段落顺序不变。">${escapeHTML(config.rules || '')}</textarea>
             </section>
             <section class="ctb-section">
@@ -775,7 +788,7 @@ export function createPostEditModule(deps) {
                 <div class="ctb-section-title">楼层 #${escapeHTML(draft.floor)} · 修改预览</div>
                 <div class="ctb-post-column"><div class="ctb-post-label">原正文</div><pre class="ctb-post-text" data-ctb-scroll-key="post-edit-original">${renderPostEditParagraphPreview(paragraphs, changedParagraphs)}</pre></div>
                 <div class="ctb-post-column"><div class="ctb-post-label">完整修改后</div><pre class="ctb-post-text" data-ctb-scroll-key="post-edit-revised">${changedParagraphs.size ? renderPostEditParagraphPreview(paragraphs, changedParagraphs, true) : '点击“调用 API 修改”后显示结果。'}</pre></div>
-             </section>` : '<div class="ctb-results ctb-results-empty">先选择楼层并读取正文，再调用 API 生成修改预览。</div>'}
+            </section>` : ''}
             ${reviewList}`;
     }
 
@@ -785,7 +798,6 @@ export function createPostEditModule(deps) {
         else if (id === 'ctb-post-edit-tag') getSettings().postEdit.tag = target.value;
         else if (id === 'ctb-post-edit-system') getSettings().postEdit.systemPrompt = target.value;
         else if (id === 'ctb-post-edit-rules') getSettings().postEdit.rules = target.value;
-        else if (id === 'ctb-post-edit-preset-name') getSettings().postEdit.presetName = target.value;
         else if (id?.startsWith('ctb-post-edit-review-revised-')) {
             const index = Number(id.slice('ctb-post-edit-review-revised-'.length));
             if (postEditReview[index]) postEditReview[index].replacement = target.value;
@@ -809,19 +821,12 @@ export function createPostEditModule(deps) {
             return true;
         }
         if (id === 'ctb-postEdit-channel') {
-            getSettings().postEdit.channelId = target.value;
             channelEditor = null;
-            saveSettings();
-            renderPanel();
+            savePostEditSettings({ channelId: target.value });
         } else if (id === 'ctb-post-edit-preset') {
-            getSettings().postEdit.selectedPresetId = target.value;
-            const preset = getSettings().postEdit.presets.find((item) => item.id === target.value);
-            if (preset) {
-                getSettings().postEdit.presetName = preset.name;
-                getSettings().postEdit.rules = preset.rules;
-            } else getSettings().postEdit.presetName = '';
-            saveSettings();
-            renderPanel();
+            const config = getSettings().postEdit;
+            const preset = config.presets.find(item => item.id === target.value);
+            savePostEditSettings({ selectedPresetId: target.value, rules: preset?.rules ?? config.rules });
         } else if (target?.dataset?.channelId && id.endsWith('-channel-model')) {
             const channel = channelEditor?.draft?.id === target.dataset.channelId ? channelEditor.draft : null;
             if (channel) channel.model = target.value;
@@ -845,15 +850,15 @@ export function createPostEditModule(deps) {
                     danger: true,
                 });
                 if (!confirmed) return true;
-                getSettings().ai.channels.splice(index, 1);
-                if (getSettings().postEdit.channelId === data.channelId) getSettings().postEdit.channelId = 'main';
-                channelEditor = null;
-                saveSettings();
-                renderPanel();
+                const { ai, postEdit } = getSettings();
+                savePostEditSettings({
+                    channels: ai.channels.filter((_, i) => i !== index),
+                    channelId: postEdit.channelId === data.channelId ? 'main' : postEdit.channelId,
+                });
                 return true;
             }
             case 'fetch-models': await fetchChannelModels(data.channelId); return true;
-            case 'save-post-preset': savePostEditPreset(); return true;
+            case 'save-post-preset': await savePostEditPreset(); return true;
             case 'delete-post-preset': await deletePostEditPreset(); return true;
             case 'prepare-post-edit': preparePostEditFloor(); return true;
             case 'preview-post-edit-prompt': previewPostEditPrompt(); return true;

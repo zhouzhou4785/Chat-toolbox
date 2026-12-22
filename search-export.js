@@ -6,7 +6,7 @@ export function createSearchExportModule(deps) {
         escapeHTML, escapeXml, escapeRegex, escapeCss, saveChat,
         verifySavedEntries, refreshVisibleMessage, emitMessageEdited,
         emitMessageUpdated, download, notify, renderPanel, closePanel,
-        getRoot, infoButton, requestDialog, currentUserIdentity, refreshVisibleIdentity,
+        getRoot, requestDialog, currentUserIdentity, refreshVisibleIdentity,
     } = deps;
     const PREFIX = prefix;
     const MAX_RESULTS = maxResults;
@@ -39,14 +39,14 @@ export function createSearchExportModule(deps) {
             isUser: isUserMessage(raw),
         };
     }
-    
+
     function* iterateRows() {
         const chat = getChat();
         for (let rawIndex = 0; rawIndex < chat.length; rawIndex += 1) {
             yield chatRow(chat[rawIndex], rawIndex);
         }
     }
-    
+
     function maxFloor() {
         const chat = getChat();
         let max = 0;
@@ -55,7 +55,7 @@ export function createSearchExportModule(deps) {
         }
         return max;
     }
-    
+
     function fieldValue(row, scope) {
         if (scope === 'mes') {
             const staged = dirtyChanges.get(dirtyKey(row.rawIndex, scope));
@@ -67,7 +67,7 @@ export function createSearchExportModule(deps) {
         }
         return row.text;
     }
-    
+
     function compileRegex(input) {
         const raw = String(input ?? '').trim();
         if (!raw) throw new Error('请输入要查找的内容');
@@ -82,7 +82,7 @@ export function createSearchExportModule(deps) {
         try { return new RegExp(source, flags); }
         catch (error) { throw new Error(`正则语法错误：${error.message}`); }
     }
-    
+
     function previewFor(text, start, length) {
         const source = String(text ?? '');
         const left = Math.max(0, start - 22);
@@ -137,24 +137,29 @@ export function createSearchExportModule(deps) {
     function searchKey() {
         return JSON.stringify([chatKey(), ui.scope, ui.query, ui.regex, ui.scope === 'mes' && ui.tagEnabled ? ui.searchTag.trim() : null]);
     }
-    
+
+    function resetResults() {
+        lastSearchKey = '';
+        resultLimit = resultBatchSize;
+        results = [];
+        currentResultIndex = -1;
+    }
+
     function executeSearch({ preserveIndex = false, silent = false, replaced = null } = {}) {
         const query = String(ui.query || '');
         const previousIndex = currentResultIndex;
         if (!preserveIndex && !replaced) resultLimit = resultBatchSize;
         if (!query.trim()) {
-            results = [];
-            currentResultIndex = -1;
+            resetResults();
             renderPanel();
             if (!silent) notify('请输入要查找的内容', 'warning');
             return;
         }
-    
+
         try {
             const found = [];
             const regex = searchPattern();
             const tag = searchTagName();
-            lastSearchKey = searchKey();
             rows: for (const row of iterateRows()) {
                 const value = fieldValue(row, ui.scope);
                 if (!value) continue;
@@ -171,25 +176,24 @@ export function createSearchExportModule(deps) {
                     }
                 }
             }
+            lastSearchKey = searchKey();
             results = found;
             currentResultIndex = Math.min(preserveIndex ? Math.max(previousIndex, 0) : 0, found.length - 1);
             if (replaced && found.length) currentResultIndex = nextReplacementIndex(replaced);
             resultLimit = Math.max(resultLimit, currentResultIndex + 1);
             renderPanel();
             if (found.length) revealResult();
-            if (!silent && !found.length) notify('没有找到匹配内容', 'info');
         } catch (error) {
-            results = [];
-            currentResultIndex = -1;
+            resetResults();
             renderPanel();
             notify(error.message, 'error');
         }
     }
-    
+
     function selectedResult() {
         return results[currentResultIndex] || null;
     }
-    
+
     function extendResults(list) {
         const start = resultLimit;
         resultLimit = Math.min(results.length, Math.max(start + resultBatchSize, currentResultIndex + 1));
@@ -246,8 +250,8 @@ export function createSearchExportModule(deps) {
             host.setTimeout(() => node.classList.remove('ctb-jump-highlight'), 1300);
         }
     }
-    
-    
+
+
     async function refreshChangedRows(entries) {
         const key = chatKey();
         const rawIndexes = [...new Set(entries.map(entry => entry.rawIndex))];
@@ -272,15 +276,17 @@ export function createSearchExportModule(deps) {
             }
         }
     }
-    
+
     function dirtyKey(rawIndex, field) {
         return `${rawIndex}:${field}`;
     }
 
-    function pendingMessageCount() {
-        return new Set([...dirtyChanges.values()].map(entry => entry.rawIndex)).size;
+    function messageCount(entries) {
+        const rows = new Set();
+        for (const entry of entries) rows.add(entry.rawIndex);
+        return rows.size;
     }
-    
+
     function actualFieldValue(message, field) {
         return field === 'force_avatar' ? message.force_avatar : field === 'name' ? String(message.name ?? '') : messageText(message);
     }
@@ -393,12 +399,12 @@ export function createSearchExportModule(deps) {
             if (next === before) return notify('替换后内容没有变化', 'info');
             if (!stageEntries([{ rawIndex: result.rawIndex, field: result.scope, before, after: next }], `替换楼层 #${result.id}`)) return;
             executeSearch({ replaced: result, silent: true });
-            notify(`已暂存并定位到下一处；聊天界面尚未改动，当前 ${pendingMessageCount()} 条待保存`, 'success');
+            notify(`已暂存并定位到下一处；聊天界面尚未改动，当前 ${messageCount(dirtyChanges.values())} 条待保存`, 'success');
         } catch (error) {
             notify(error.message, 'error');
         }
     }
-    
+
     async function replaceAll() {
         if (ui.scope === 'json') return notify('完整消息 JSON 仅用于查找，不能直接替换', 'warning');
         if (!ui.query.trim()) return notify('请输入查找内容', 'warning');
@@ -411,7 +417,7 @@ export function createSearchExportModule(deps) {
         if (!confirmed || lastSearchKey !== searchKey()) return;
         return replaceAllNow();
     }
-    
+
     function replaceAllNow() {
         try {
             const re = searchPattern();
@@ -470,7 +476,7 @@ export function createSearchExportModule(deps) {
             updateSearchSaveStatus();
             const verified = key === chatKey() ? await verifySavedEntries(entries, { timeoutMs: 1500 }) : null;
             if (verified === false) throw new Error('聊天文件回读结果与暂存稿不一致，可能是酒馆保存超时');
-            const count = new Set(entries.map(entry => entry.rawIndex)).size;
+            const count = messageCount(entries);
             dirtyChanges.clear();
             rememberUndo(entries, `保存 ${count} 条修改`);
             if (key === chatKey()) await refreshChangedRows(entries);
@@ -487,31 +493,31 @@ export function createSearchExportModule(deps) {
             executeSearch({ preserveIndex: true, silent: true });
         }
     }
-    
+
     function updateSearchSaveStatus() {
         const node = getRoot()?.querySelector('#ctb-save-status');
         if (!node || !searchSaveState.saving) return;
         const seconds = Math.max(0, Math.floor((Date.now() - searchSaveState.startedAt) / 1000));
         node.textContent = `${searchSaveState.phase} 已等待 ${seconds} 秒，请勿刷新页面。`;
     }
-    
+
     function startSearchSaveClock() {
         stopSearchSaveClock();
         updateSearchSaveStatus();
         searchSaveTimer = host.setInterval(updateSearchSaveStatus, 500);
     }
-    
+
     function stopSearchSaveClock() {
         if (searchSaveTimer) host.clearInterval(searchSaveTimer);
         searchSaveTimer = null;
     }
-    
+
     function currentBookmarks() {
         const key = chatKey();
         const values = getSettings().bookmarks[key];
         return Array.isArray(values) ? values : [];
     }
-    
+
     function saveBookmark() {
         const id = Number(ui.floor);
         if (!Number.isFinite(id) || id < 0) return notify('请输入有效楼层号', 'warning');
@@ -524,21 +530,21 @@ export function createSearchExportModule(deps) {
         ui.bookmarkEditing = false;
         renderPanel();
     }
-    
+
     function removeBookmark(index) {
         const list = currentBookmarks();
         list.splice(index, 1);
         getSettings().bookmarks[chatKey()] = list;
         renderPanel();
     }
-    
+
     function parseTags(value) {
         return [...new Set(String(value || '')
             .split(/[,，\n]/)
             .map((tag) => tag.trim().replace(/^<\/?|\/?>(?=$)/g, ''))
             .filter((tag) => /^[A-Za-z_\u4e00-\u9fff][\w:.\-\u4e00-\u9fff]*$/.test(tag)))];
     }
-    
+
     function extractTags(text, tags) {
         if (!tags.length) return text;
         const parts = [];
@@ -548,7 +554,7 @@ export function createSearchExportModule(deps) {
         });
         return parts.sort((a, b) => a.index - b.index).map((part) => part.content).join('\n\n');
     }
-    
+
     function collectPairedTagOptions() {
         const ignored = new Set(['a', 'b', 'blockquote', 'body', 'code', 'details', 'div', 'em', 'head', 'html', 'i', 'li', 'ol', 'p', 'pre', 'script', 'small', 'span', 'strong', 'style', 'summary', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul']);
         const map = new Map();
@@ -578,12 +584,12 @@ export function createSearchExportModule(deps) {
         }
         return Array.from(map.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
     }
-    
+
     function scanExportTags() {
         ui.exportTagOptions = collectPairedTagOptions();
         ui.exportTagPickerOpen = true;
     }
-    
+
     function updateSelectedTags(value, name, selected) {
         const current = parseTags(value);
         const key = String(name).toLocaleLowerCase();
@@ -591,22 +597,22 @@ export function createSearchExportModule(deps) {
         if (selected) next.push(name);
         return next.join(', ');
     }
-    
+
     function setExportTagSelected(name, selected) {
         ui.exportTags = updateSelectedTags(ui.exportTags, name, selected);
         const input = getRoot()?.querySelector('#ctb-export-tags');
         if (input) input.value = ui.exportTags;
     }
-    
+
     function renderExportTagSelector() {
         const selected = new Set(parseTags(ui.exportTags).map((tag) => tag.toLocaleLowerCase()));
         const picker = ui.exportTagPickerOpen ? `<div class="ctb-export-tag-picker">
             <div class="ctb-export-tag-picker-head"><span>当前聊天中的成对标签</span><button type="button" class="ctb-button" data-action="close-export-tags">完成</button></div>
             <div class="ctb-export-tag-options">${ui.exportTagOptions.length ? ui.exportTagOptions.map((item) => `<label class="ctb-export-tag-option"><input type="checkbox" data-export-tag="${escapeHTML(item.name)}"${selected.has(item.name.toLocaleLowerCase()) ? ' checked' : ''}><span>${escapeHTML(item.name)}</span><small>${item.count} 处</small></label>`).join('') : '<div class="ctb-hint">当前聊天没有扫描到成对标签；仍可在上方手动填写。</div>'}</div>
         </div>` : '';
-        return `<div class="ctb-export-tag-input"><input class="ctb-input" id="ctb-export-tags" placeholder="例如 content, options" value="${escapeHTML(ui.exportTags)}"><button type="button" class="ctb-icon-button" data-action="scan-export-tags" title="扫描当前聊天中的标签" aria-label="扫描当前聊天中的标签"><i class="fa-solid fa-wand-magic-sparkles"></i></button></div>${picker}`;
+        return `<div class="ctb-export-tag-input"><input class="ctb-input" id="ctb-export-tags" placeholder="例如 content, options" value="${escapeHTML(ui.exportTags)}"><button type="button" class="ctb-text-action" data-action="scan-export-tags" title="扫描当前聊天中的标签">扫描标签</button></div>${picker}`;
     }
-    
+
     function cleanText(text) {
         const textarea = doc.createElement('textarea');
         let output = String(text ?? '').replace(/<!--[\s\S]*?-->/g, '').replace(/<(br|p|div|li|h[1-6])\b[^>]*>/gi, '\n').replace(/<[^>]+>/g, '');
@@ -614,7 +620,7 @@ export function createSearchExportModule(deps) {
         output = textarea.value;
         return output.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     }
-    
+
     function exportRows() {
         const start = ui.exportStart === '' ? 0 : Number(ui.exportStart);
         const end = ui.exportEnd === '' ? Infinity : Number(ui.exportEnd);
@@ -629,27 +635,27 @@ export function createSearchExportModule(deps) {
         }
         return rows;
     }
-    
-    
+
+
     function exportFilename(extension) {
         const base = String(ui.exportFilename || currentChatName()).replace(/\.(txt|epub)$/i, '').trim() || '聊天导出';
         return `${base}.${extension}`;
     }
-    
+
     function rowExportText(row) {
         const prefixes = [];
         if (ui.exportShowFloor) prefixes.push(`#${row.id}`);
         if (ui.exportShowName) prefixes.push(`【${row.name}】`);
         return `${prefixes.length ? `${prefixes.join(' ')}\n` : ''}${row.text}`;
     }
-    
+
     function exportTXT() {
         const rows = exportRows();
         if (!rows.length) return notify('当前条件下没有可导出的内容', 'warning');
         download(rows.map(rowExportText).join('\n\n--------------------\n\n'), exportFilename('txt'));
         notify(`已导出 TXT（${rows.length} 条消息）`, 'success');
     }
-    
+
     function loadScript(src, id) {
         if (doc.getElementById(id)) return Promise.resolve();
         return new Promise((resolve, reject) => {
@@ -661,7 +667,7 @@ export function createSearchExportModule(deps) {
             doc.head.appendChild(script);
         });
     }
-    
+
     async function exportEPUB() {
         const rows = exportRows();
         if (!rows.length) return notify('当前条件下没有可导出的内容', 'warning');
@@ -706,8 +712,8 @@ export function createSearchExportModule(deps) {
             notify(`EPUB 导出失败：${error.message}`, 'error');
         }
     }
-    
-    
+
+
     async function stageCurrentUser() {
         if (userIdentityLoading || searchSaveState.saving) return;
         userIdentityLoading = true;
@@ -727,7 +733,7 @@ export function createSearchExportModule(deps) {
                 }
             }
             if (!changed.length) return notify('当前聊天的用户名称和头像已一致', 'info');
-            const count = new Set(changed.map(entry => entry.rawIndex)).size;
+            const count = messageCount(changed);
             const confirmed = await requestDialog({
                 title: '更新为当前用户',
                 message: `将当前聊天的 ${count} 条用户消息更新为“${identity.name}”及其当前头像。正文和角色回复不变。确认后先暂存，点击“保存修改”才写入聊天。`,
@@ -740,8 +746,7 @@ export function createSearchExportModule(deps) {
             if (searchSaveState.saving) throw new Error('聊天正在保存，请完成后再操作');
             if (!stageEntries(changed, `更新 ${count} 条用户消息的名称与头像`)) return;
             ui.scope = 'mes';
-            results = [];
-            currentResultIndex = -1;
+            resetResults();
             renderPanel();
             notify(`已暂存 ${count} 条用户消息，点击“保存修改”写入；关闭工具箱会丢弃`, 'success');
         } catch (error) {
@@ -750,7 +755,7 @@ export function createSearchExportModule(deps) {
             userIdentityLoading = false;
         }
     }
-    
+
     function renderResultRows(start) {
         return results.slice(start, resultLimit).map((result, offset) => {
             const index = start + offset;
@@ -764,65 +769,74 @@ export function createSearchExportModule(deps) {
 
     function renderSearchTab() {
         const bookmarkRows = currentBookmarks();
-        const pendingCount = pendingMessageCount();
+        const pendingCount = messageCount(dirtyChanges.values());
         const list = results.length ? `
             <div class="ctb-results" id="ctb-results" data-ctb-scroll-key="search-results">
                 <div class="ctb-results-title">${results.length >= MAX_RESULTS ? '仅显示前' : '找到'} ${results.length} 条结果（点击跳转）</div>
                 ${renderResultRows(0)}
-            </div>` : `<div class="ctb-results ctb-results-empty">${ui.query.trim() ? '没有找到匹配内容。' : '输入内容后点击“查找”，结果会显示在这里。'}</div>`;
-        const canReplace = ui.scope !== 'json';
+            </div>` : lastSearchKey && lastSearchKey === searchKey() ? '<div class="ctb-results ctb-results-empty">没有找到匹配内容。</div>' : '';
+        const canReplace = ui.scope === 'mes';
+        const disabled = searchSaveState.saving ? ' disabled' : '';
         return `
             <section class="ctb-section">
                 <div class="ctb-section-title">楼层跳转 & 书签 <span>当前最高 #${maxFloor()}</span></div>
                 <div class="ctb-inline">
-                    <input class="ctb-input" id="ctb-floor" type="number" min="0" placeholder="楼层号" value="${escapeHTML(ui.floor)}">
-                    <button type="button" class="ctb-icon-button ctb-primary" data-action="jump-floor" title="跳转"><i class="fa-solid fa-paper-plane"></i></button>
-                    <button type="button" class="ctb-icon-button" data-action="open-bookmark" title="添加书签"><i class="fa-solid fa-bookmark"></i></button>
+                    <input class="ctb-input ctb-value" id="ctb-floor" type="number" min="0" placeholder="输入楼层号" aria-label="跳转楼层号" value="${escapeHTML(ui.floor)}">
+                    <button type="button" class="ctb-text-action" data-action="jump-floor">跳转</button>
+                    <button type="button" class="ctb-text-action" data-action="open-bookmark">添加书签</button>
                 </div>
                 ${ui.bookmarkEditing ? `<div class="ctb-inline ctb-bookmark-editor"><input class="ctb-input" id="ctb-bookmark-name" placeholder="书签名称" value="${escapeHTML(ui.bookmarkName)}"><button type="button" class="ctb-button ctb-primary" data-action="save-bookmark">保存</button><button type="button" class="ctb-button" data-action="cancel-bookmark">取消</button></div>` : ''}
                 ${bookmarkRows.length ? `<div class="ctb-bookmarks">${bookmarkRows.map((bookmark, index) => `<span class="ctb-bookmark"><button type="button" data-action="jump-bookmark" data-floor="${escapeHTML(bookmark.id)}">${escapeHTML(bookmark.label)} <small>#${escapeHTML(bookmark.id)}</small></button><button type="button" data-action="remove-bookmark" data-bookmark-index="${index}" title="删除书签">×</button></span>`).join('')}</div>` : ''}
             </section>
             <div class="ctb-divider"></div>
             <section class="ctb-section">
-                <div class="ctb-section-title">查找与替换</div>
+                <div class="ctb-section-title" data-page-tip>查找与替换</div>
                 <div class="ctb-scope-row">
-                    <button type="button" class="ctb-scope${ui.scope === 'mes' ? ' is-active' : ''}" data-action="set-scope" data-scope="mes">正文</button>
-                    <button type="button" class="ctb-scope ctb-clean-blanks" data-action="remove-extra-blank-lines" title="把正文中的三个及以上连续换行压缩成两个换行；修改只暂存，需另行保存">去除多余空行</button>
-                    <button type="button" class="ctb-scope" data-action="sync-current-user"${searchSaveState.saving ? ' disabled' : ''}>更新用户</button>
-                    <button type="button" class="ctb-scope${ui.scope === 'json' ? ' is-active' : ''}" data-action="set-scope" data-scope="json">消息 JSON</button>
+                    <button type="button" class="ctb-scope${ui.scope === 'mes' ? ' is-active' : ''}" data-action="set-scope" data-scope="mes" aria-pressed="${ui.scope === 'mes'}">正文</button>
+                    <button type="button" class="ctb-scope${ui.scope === 'json' ? ' is-active' : ''}" data-action="set-scope" data-scope="json" aria-pressed="${ui.scope === 'json'}">消息 JSON</button>
+                    ${canReplace ? `<button type="button" class="ctb-text-action ctb-clean-blanks" data-action="remove-extra-blank-lines"${disabled} title="把正文中的三个及以上连续换行压缩成两个换行；修改只暂存，需另行保存">合并空行</button>
+                    <button type="button" class="ctb-text-action" data-action="sync-current-user"${disabled}>更新用户</button>` : ''}
                 </div>
                 <div class="ctb-inline ctb-search-row">
                     <input class="ctb-input" id="ctb-query" placeholder="输入要查找的内容…" value="${escapeHTML(ui.query)}">
                     <label class="ctb-check"><input id="ctb-regex" type="checkbox"${ui.regex ? ' checked' : ''}> 正则</label>
-                    ${ui.scope === 'mes' ? `<label class="ctb-check"><input id="ctb-search-tag-enabled" type="checkbox"${ui.tagEnabled ? ' checked' : ''}> 限定标签</label>` : ''}
+                    ${canReplace ? `<label class="ctb-check"><input id="ctb-search-tag-enabled" type="checkbox"${ui.tagEnabled ? ' checked' : ''}> 限定标签</label>` : ''}
                     <button type="button" class="ctb-button ctb-primary" data-action="find"><i class="fa-solid fa-magnifying-glass"></i> 查找</button>
                 </div>
-                ${ui.scope === 'mes' && ui.tagEnabled ? `<label class="ctb-search-tag"><span>标签名</span><input class="ctb-input" id="ctb-search-tag" placeholder="例如 content" value="${escapeXml(ui.searchTag)}"></label>` : ''}
-                <div class="ctb-inline ctb-nav-row"${results.length ? '' : ' hidden'}>
-                    <button type="button" class="ctb-icon-button" data-action="previous-result" ${results.length ? '' : 'disabled'} title="上一条"><i class="fa-solid fa-arrow-up"></i></button>
-                    <button type="button" class="ctb-icon-button" data-action="next-result" ${results.length ? '' : 'disabled'} title="下一条"><i class="fa-solid fa-arrow-down"></i></button>
-                    <span class="ctb-result-counter">${results.length ? `${currentResultIndex + 1} / ${results.length}` : '0 / 0'}</span>
-                    ${infoButton('search-results')}
-                </div>
-${canReplace ? `<div class="ctb-inline ctb-replace-row"><input class="ctb-input" id="ctb-replacement" placeholder="替换为（可以留空）" value="${escapeHTML(ui.replacement)}"${searchSaveState.saving ? ' disabled' : ''}><button type="button" class="ctb-button" data-action="replace-current"${searchSaveState.saving ? ' disabled' : ''}>替换当前</button><button type="button" class="ctb-button ctb-danger" data-action="replace-all"${searchSaveState.saving ? ' disabled' : ''}>整体替换</button><button type="button" class="ctb-button ctb-save" data-action="save-search-changes"${pendingCount && !searchSaveState.saving ? '' : ' disabled'}>${searchSaveState.saving ? '正在保存…' : `保存修改${pendingCount ? ` (${pendingCount})` : ''}`}</button></div>${searchSaveState.saving ? '<div class="ctb-save-progress"><span class="ctb-save-spinner"></span><span id="ctb-save-status">正在保存，请勿刷新页面。</span></div>' : pendingCount ? `<div class="ctb-staged-note">已暂存 ${pendingCount} 条消息；点击“保存修改”才写入聊天，关闭工具箱会丢弃未保存的替换。</div>` : ''}` : `<div class="ctb-info-line">${infoButton('json-readonly')}</div>`}
-                ${lastUndo ? `<div class="ctb-undo-row"><span>可撤销：${escapeHTML(lastUndo.label)}</span>${infoButton('undo')}<button type="button" class="ctb-button" data-action="undo">撤销上次</button></div>` : ''}
+                ${canReplace && ui.tagEnabled ? `<label class="ctb-search-tag"><span>标签名</span><input class="ctb-input" id="ctb-search-tag" placeholder="例如 content" value="${escapeXml(ui.searchTag)}"></label>` : ''}
+                ${results.length ? `<div class="ctb-inline ctb-nav-row">
+                    <button type="button" class="ctb-icon-button" data-action="previous-result" title="上一条" aria-label="上一条"><i class="fa-solid fa-arrow-up"></i></button>
+                    <button type="button" class="ctb-icon-button" data-action="next-result" title="下一条" aria-label="下一条"><i class="fa-solid fa-arrow-down"></i></button>
+                    <span class="ctb-result-counter">${currentResultIndex + 1} / ${results.length}</span>
+                </div>` : ''}
+                ${canReplace ? `<div class="ctb-inline ctb-replace-row">
+                    <input class="ctb-input" id="ctb-replacement" placeholder="替换为（可以留空）" value="${escapeHTML(ui.replacement)}"${disabled}>
+                    <button type="button" class="ctb-button" data-action="replace-current"${disabled}>替换当前</button>
+                    <button type="button" class="ctb-button ctb-danger" data-action="replace-all"${disabled}>整体替换</button>
+                    <button type="button" class="ctb-button ctb-save" data-action="save-search-changes"${pendingCount ? disabled : ' disabled'}>${searchSaveState.saving ? '正在保存…' : `保存修改${pendingCount ? ` (${pendingCount})` : ''}`}</button>
+                </div>` : ''}
+                ${searchSaveState.saving ? '<div class="ctb-save-progress"><span class="ctb-save-spinner"></span><span id="ctb-save-status">正在保存，请勿刷新页面。</span></div>'
+                    : pendingCount ? `<div class="ctb-staged-note">已暂存 ${pendingCount} 条消息，${canReplace ? '关闭工具箱会丢弃未保存的修改' : '请切回正文保存'}。</div>` : ''}
+                ${canReplace && lastUndo ? `<div class="ctb-undo-row"><span>可撤销：${escapeHTML(lastUndo.label)}</span><button type="button" class="ctb-button" data-action="undo">撤销上次</button></div>` : ''}
             </section>
             ${list}`;
     }
-    
+
     function renderExportTab() {
         const tagSelector = renderExportTagSelector();
         return `
             <section class="ctb-section">
-                <div class="ctb-section-title">导出文件名</div>
-                <input class="ctb-input" id="ctb-export-filename" placeholder="留空使用当前聊天名" value="${escapeHTML(ui.exportFilename)}">
+                <label class="ctb-param-row"><strong>文件名</strong>
+                    <input class="ctb-input ctb-value" id="ctb-export-filename" placeholder="默认使用当前聊天名" value="${escapeHTML(ui.exportFilename)}">
+                </label>
+                <div class="ctb-param-row">
+                    <strong>范围</strong>
+                    <input class="ctb-input ctb-value" id="ctb-export-start" type="number" min="0" placeholder="起始楼层" aria-label="起始楼层" value="${escapeHTML(ui.exportStart)}"><span>—</span>
+                    <input class="ctb-input ctb-value" id="ctb-export-end" type="number" min="0" placeholder="结束楼层" aria-label="结束楼层" value="${escapeHTML(ui.exportEnd)}">
+                </div>
             </section>
             <section class="ctb-section">
-                <div class="ctb-section-title">导出范围 ${infoButton('export-range')}</div>
-                <div class="ctb-inline"><input class="ctb-input" id="ctb-export-start" type="number" min="0" placeholder="起始楼层" value="${escapeHTML(ui.exportStart)}"><span>—</span><input class="ctb-input" id="ctb-export-end" type="number" min="0" placeholder="结束楼层" value="${escapeHTML(ui.exportEnd)}"></div>
-            </section>
-            <section class="ctb-section">
-                <div class="ctb-section-title">正文标签提取 ${infoButton('export-tags')}</div>
+                <div class="ctb-section-title" data-page-tip>正文标签提取</div>
                 ${tagSelector}
                 <div class="ctb-option-grid">
                     <label class="ctb-check"><input id="ctb-export-clean" type="checkbox"${ui.exportClean ? ' checked' : ''}> 阅读模式（去标签）</label>
@@ -831,7 +845,7 @@ ${canReplace ? `<div class="ctb-inline ctb-replace-row"><input class="ctb-input"
                     <label class="ctb-check"><input id="ctb-export-floor" type="checkbox"${ui.exportShowFloor ? ' checked' : ''}> 显示楼层号</label>
                 </div>
             </section>
-            <div class="ctb-export-actions"><button type="button" class="ctb-button ctb-export-txt" data-action="export-txt"><i class="fa-solid fa-file-lines"></i> 导出 TXT</button><span class="ctb-export-epub-combo"><button type="button" class="ctb-button ctb-export-epub" data-action="export-epub"><i class="fa-solid fa-book-open"></i> 导出 EPUB</button>${infoButton('export-epub', 'ctb-export-info ctb-info-on-button', true)}</span></div>`;
+            <div class="ctb-export-actions"><button type="button" class="ctb-button ctb-export-txt" data-action="export-txt"><i class="fa-solid fa-file-lines"></i> 导出 TXT</button><button type="button" class="ctb-button ctb-export-epub" data-action="export-epub"><i class="fa-solid fa-book-open"></i> 导出 EPUB</button></div>`;
     }
 
     function handleInput(target) {
@@ -854,8 +868,7 @@ ${canReplace ? `<div class="ctb-inline ctb-replace-row"><input class="ctb-input"
         if (id === 'ctb-regex') ui.regex = target.checked;
         else if (id === 'ctb-search-tag-enabled') {
             ui.tagEnabled = target.checked;
-            results = [];
-            currentResultIndex = -1;
+            resetResults();
             renderPanel();
         }
         else if (id === 'ctb-export-clean') ui.exportClean = target.checked;
@@ -877,8 +890,8 @@ ${canReplace ? `<div class="ctb-inline ctb-replace-row"><input class="ctb-input"
             case 'save-bookmark': saveBookmark(); return true;
             case 'jump-bookmark': jumpToFloor(data.floor); return true;
             case 'remove-bookmark': removeBookmark(Number(data.bookmarkIndex)); return true;
-            case 'set-scope': ui.scope = data.scope; results = []; currentResultIndex = -1; renderPanel(); return true;
-            case 'remove-extra-blank-lines': stageTextChanges(collapseExtraBlankLines, '去除多余空行'); return true;
+            case 'set-scope': if (ui.scope !== data.scope) { ui.scope = data.scope; resetResults(); renderPanel(); } return true;
+            case 'remove-extra-blank-lines': if (ui.scope === 'mes') stageTextChanges(collapseExtraBlankLines, '去除多余空行'); return true;
             case 'find': executeSearch(); return true;
             case 'previous-result': selectResult(currentResultIndex - 1); return true;
             case 'next-result': selectResult(currentResultIndex + 1); return true;
@@ -904,14 +917,12 @@ ${canReplace ? `<div class="ctb-inline ctb-replace-row"><input class="ctb-input"
 
     function onPanelClosed() {
         dirtyChanges.clear();
-        lastSearchKey = '';
-        resultLimit = resultBatchSize;
-        results = [];
-        currentResultIndex = -1;
+        resetResults();
         if (lastUndo?.staged) lastUndo = null;
     }
 
     return {
+        tipKey: tab => tab === 'search' && ui.scope === 'json' ? 'json' : tab,
         renderTab: tab => tab === 'export' ? renderExportTab() : renderSearchTab(),
         handleInput,
         handleChange,

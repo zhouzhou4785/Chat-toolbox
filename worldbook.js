@@ -100,7 +100,7 @@ export function createWorldbookModule(deps) {
     const {
         host, getContext, getChat, chatKey, currentCharacterCard, deepClone,
         stProxyJson, notify, renderPanel, getRoot, requestDialog, requestSaveBeforeClose,
-        escapeHTML, messageId, messageName, messageText, infoButton, countNonWhitespaceCharacters,
+        escapeHTML, messageId, messageName, messageText, countNonWhitespaceCharacters,
     } = deps;
 
     let worldbookLoading = false;
@@ -144,7 +144,7 @@ export function createWorldbookModule(deps) {
         const card = currentCharacterCard();
         return String(card?.data?.extensions?.world || card?.extensions?.world || '').trim();
     }
-    
+
     function currentWorldbookContextKey() {
         const context = getContext();
         const characterId = context.characterId ?? context.this_chid ?? host.this_chid ?? '';
@@ -153,7 +153,7 @@ export function createWorldbookModule(deps) {
             : `character:${characterId}`;
         return `${conversation}\u0000${chatKey()}\u0000${currentCharacterWorldBookName()}`;
     }
-    
+
     async function getWorldBookNames(force = false) {
         const context = getContext();
         const readNames = () => {
@@ -177,7 +177,7 @@ export function createWorldbookModule(deps) {
         const data = await stProxyJson('/api/settings/get', {});
         return [...new Set((Array.isArray(data?.world_names) ? data.world_names : []).map(String).filter(Boolean))].sort((a, b) => a.localeCompare(b));
     }
-    
+
     async function loadWorldInfoDocument(name) {
         const context = getContext();
         if (typeof context.loadWorldInfo === 'function') {
@@ -186,7 +186,7 @@ export function createWorldbookModule(deps) {
         }
         return deepClone(await stProxyJson('/api/worldinfo/get', { name }));
     }
-    
+
     async function saveWorldInfoDocument(name, data, { refreshList = false, verify: verifyAfterSave = false } = {}) {
         const context = getContext();
         if (typeof context.saveWorldInfo !== 'function') throw new Error('酒馆没有提供可用的世界书保存接口');
@@ -217,18 +217,18 @@ export function createWorldbookModule(deps) {
         { value: 6, label: '示例消息后' },
         { value: 7, label: '命名出口' },
     ]);
-    
+
     function worldbookInteger(value, fallback = 0) {
         const number = Number(value);
         return Number.isSafeInteger(number) && number >= 0 ? number : fallback;
     }
-    
+
     function worldbookDisplayIndex(raw, fallback) {
         const candidates = [raw?.displayIndex, raw?.extensions?.displayIndex, raw?.extensions?.display_index];
         const value = candidates.find((candidate) => Number.isFinite(Number(candidate)));
         return value === undefined ? fallback : Number(value);
     }
-    
+
     async function loadFreshWorldInfoDocument(name) {
         try {
             return deepClone(await stProxyJson('/api/worldinfo/get', { name }));
@@ -236,7 +236,7 @@ export function createWorldbookModule(deps) {
             return loadWorldInfoDocument(name);
         }
     }
-    
+
     function worldbookRecords(data) {
         const source = Object.entries(data?.entries || {});
         const reserved = new Set();
@@ -268,7 +268,7 @@ export function createWorldbookModule(deps) {
             return { uid: String(uid), raw: value, displayIndex, savedContent: value.content ?? '' };
         });
     }
-    
+
     function serializeWorldbookRecords(records) {
         const entries = {};
         for (const record of records || []) {
@@ -291,17 +291,17 @@ export function createWorldbookModule(deps) {
         }
         return entries;
     }
-    
+
     function worldbookRecordLabel(record) {
         const raw = record?.raw || {};
         const keys = Array.isArray(raw.key) ? raw.key.filter(Boolean).join('、') : '';
         return String(raw.comment || raw.name || keys || `条目 ${record?.uid || ''}`);
     }
-    
+
     function worldbookWordCount(record) {
         return countNonWhitespaceCharacters(record?.raw?.content);
     }
-    
+
     function worldbookRecordSearchText(record) {
         const raw = record?.raw || {};
         return [
@@ -313,12 +313,12 @@ export function createWorldbookModule(deps) {
             raw.group || '',
         ].join('\n').toLowerCase();
     }
-    
+
     function worldbookUidNumber(record) {
         const value = Number(record?.raw?.uid ?? record?.uid);
         return Number.isFinite(value) ? value : Number.MAX_SAFE_INTEGER;
     }
-    
+
     // Match SillyTavern's final prompt order for the internal worldbook list.
     // ST processes activated entries by Order descending, then unshifts the
     // before/after, author-note and example buckets. Thus the visible text
@@ -329,22 +329,22 @@ export function createWorldbookModule(deps) {
         const value = Number(raw?.position);
         return Number.isInteger(value) && value >= 0 && value <= 7 ? value : 1;
     }
-    
+
     function worldbookOrder(raw) {
         const value = Number(raw?.order);
         return Number.isFinite(value) ? value : 0;
     }
-    
+
     function worldbookDepth(raw) {
         const value = Number(raw?.depth);
         return Number.isFinite(value) ? value : 4;
     }
-    
+
     function worldbookGroupKey(record) {
         const position = Number.isInteger(Number(record?.raw?.position)) ? Number(record.raw.position) : 1;
         return position === 4 ? `position-${position}-depth-${Number(record?.raw?.depth ?? 4)}` : `position-${position}`;
     }
-    
+
     function sortWorldbookRecords(records) {
         const list = Array.isArray(records) ? records.slice() : [];
         return list.sort((a, b) => {
@@ -362,7 +362,7 @@ export function createWorldbookModule(deps) {
                 || Number(a.displayIndex ?? 0) - Number(b.displayIndex ?? 0);
         });
     }
-    
+
     function normalizeWorldbookDisplayIndexes(records) {
         const ordered = (Array.isArray(records) ? records.slice() : []).sort((a, b) => Number(a.displayIndex ?? 0) - Number(b.displayIndex ?? 0)
             || worldbookUidNumber(a) - worldbookUidNumber(b));
@@ -376,12 +376,12 @@ export function createWorldbookModule(deps) {
         });
         return records;
     }
-    
+
     function currentWorldbookView() {
         // Manager and AI context use the same position-first comparator.
         return sortWorldbookRecords(worldbookEntries);
     }
-    
+
     function markWorldbookDirty() {
         worldbookSimulation = null;
         worldbookPendingDocuments.set(worldbookBook, { document: worldbookDocument, records: worldbookEntries });
@@ -402,7 +402,7 @@ export function createWorldbookModule(deps) {
         const save = getRoot().querySelector('[data-action="save-worldbook"]');
         if (save) save.disabled = worldbookSaving;
     }
-    
+
     function syncWorldbookSelectionUI() {
         if (!getRoot()) return;
         getRoot().querySelectorAll('[data-worldbook-row-uid]').forEach((row) => {
@@ -416,7 +416,7 @@ export function createWorldbookModule(deps) {
         const copyToBook = getRoot().querySelector('[data-action="copy-worldbook-entries-to-book"]');
         if (copyToBook) copyToBook.disabled = worldbookSelected.size === 0 || !worldbookCopyTarget;
     }
-    
+
     async function loadWorldbookManager({ force = false, book = '', contextKey = currentWorldbookContextKey() } = {}) {
         if (worldbookLoading || worldbookSaving || worldbookCompareLoading) return;
         stageWorldbookDraft();
@@ -467,12 +467,12 @@ export function createWorldbookModule(deps) {
             renderPanel();
         }
     }
-    
+
     function stageWorldbookDraft() {
         if (worldbookDraftDirty) applyWorldbookDraft({ quiet: true });
         stageCompareDraft();
     }
-    
+
     function editWorldbookEntry(uid) {
         const record = worldbookEntries.find((item) => item.uid === String(uid));
         if (!record) return;
@@ -482,7 +482,7 @@ export function createWorldbookModule(deps) {
         worldbookDraftDirty = false;
         renderPanel();
     }
-    
+
     function toggleWorldbookEntry(uid) {
         const id = String(uid || '');
         if (id && id === String(worldbookEditingUid)) {
@@ -495,7 +495,7 @@ export function createWorldbookModule(deps) {
         }
         editWorldbookEntry(id);
     }
-    
+
     function discardWorldbookDraft() {
         if (!worldbookEditingUid) return;
         const record = worldbookEntries.find((item) => item.uid === String(worldbookEditingUid));
@@ -503,7 +503,7 @@ export function createWorldbookModule(deps) {
         worldbookDraftDirty = false;
         renderPanel();
     }
-    
+
     function applyWorldbookDraft({ quiet = false } = {}) {
         if (!worldbookDraftDirty || !worldbookDraft || !worldbookEditingUid) return false;
         const record = worldbookEntries.find((item) => item.uid === String(worldbookEditingUid));
@@ -518,7 +518,7 @@ export function createWorldbookModule(deps) {
         }
         return true;
     }
-    
+
     function createWorldbookEntry() {
         if (!worldbookBook) return;
         stageWorldbookDraft();
@@ -544,7 +544,7 @@ export function createWorldbookModule(deps) {
         markWorldbookDirty();
         renderPanel();
     }
-    
+
     async function savePendingWorldbooks(onlyBook) {
         if (worldbookSaving || worldbookLoading || worldbookCompareLoading) return false;
         stageWorldbookDraft();
@@ -600,7 +600,7 @@ export function createWorldbookModule(deps) {
             notify(`创建世界书失败：${error.message}`, 'error');
         }
     }
-    
+
     async function deleteWorldbookBook(name) {
         const book = String(name || worldbookBook || '');
         if (!book) return;
@@ -623,7 +623,7 @@ export function createWorldbookModule(deps) {
             notify(`删除世界书失败：${error.message}`, 'error');
         }
     }
-    
+
     async function renameWorldbookBook() {
         if (!worldbookBook) return;
         const oldName = worldbookBook;
@@ -650,7 +650,7 @@ export function createWorldbookModule(deps) {
             notify(`重命名世界书失败：${error.message}`, 'error');
         }
     }
-    
+
     async function deleteSelectedWorldbookEntries() {
         const ids = [...worldbookSelected];
         if (!ids.length) return;
@@ -674,7 +674,7 @@ export function createWorldbookModule(deps) {
         renderPanel();
         notify(`已暂存删除 ${ids.length} 个条目；关闭世界书管理时再统一保存`, 'success');
     }
-    
+
     function nextWorldbookUid(existing) {
         const used = new Set([...existing].map((value) => Number(value)).filter((value) => Number.isSafeInteger(value) && value >= 0));
         let uid = 0;
@@ -682,7 +682,7 @@ export function createWorldbookModule(deps) {
         existing.add(uid);
         return uid;
     }
-    
+
     function copySelectedWorldbookEntries() {
         if (!worldbookBook) return notify('请先选择一本世界书', 'warning');
         stageWorldbookDraft();
@@ -706,7 +706,7 @@ export function createWorldbookModule(deps) {
         renderPanel();
         notify(`已在当前世界书复制 ${copiedIds.length} 个条目；深度、优先级、位置等设置均已保留`, 'success');
     }
-    
+
     async function copySelectedWorldbookEntriesToBook() {
         if (!worldbookBook) return notify('请先选择一本世界书', 'warning');
         stageWorldbookDraft();
@@ -982,13 +982,13 @@ export function createWorldbookModule(deps) {
         renderPanel();
         notify(`已为 ${count} 个条目开启“不可递归 + 阻止进一步递归”，关闭工具箱时统一保存`, 'success');
     }
-    
+
     function toggleWorldbookBatchMode() {
         worldbookBatchMode = !worldbookBatchMode;
         if (!worldbookBatchMode) worldbookSelected = new Set();
         renderPanel();
     }
-    
+
     function setWorldbookSelection(mode) {
         const visible = currentWorldbookView().filter((record) => {
             const query = worldbookSearch.trim().toLowerCase();
@@ -998,14 +998,14 @@ export function createWorldbookModule(deps) {
         else visible.forEach((record) => worldbookSelected.add(record.uid));
         renderPanel();
     }
-    
+
     function worldbookKeywordHits(text, keywords, caseSensitive = false) {
         return (Array.isArray(keywords) ? keywords : [])
             .map((keyword) => String(keyword || '').trim())
             .filter(Boolean)
             .filter((keyword) => text.includes(caseSensitive ? keyword : keyword.toLocaleLowerCase()));
     }
-    
+
     function promptTemplateMessageRole(value, fallback = 'system') {
         const numeric = Number(value);
         if (numeric === 1) return 'user';
@@ -1016,7 +1016,7 @@ export function createWorldbookModule(deps) {
         if (role === 'ai' || role === 'bot' || role === 'character') return 'assistant';
         return fallback;
     }
-    
+
     function worldbookTemplateMessage(entry) {
         const position = worldbookPosition(entry?.raw);
         return {
@@ -1025,7 +1025,7 @@ export function createWorldbookModule(deps) {
             templateData: { world_info: entry?.raw },
         };
     }
-    
+
     function resolveVariableMacros(value, context = getContext()) {
         const resolveScope = (global) => context.variables?.[global ? 'global' : 'local'];
         let result = String(value || '');
@@ -1044,7 +1044,7 @@ export function createWorldbookModule(deps) {
         });
         return result;
     }
-    
+
     function substituteTemplateText(value) {
         const text = String(value || '');
         if (!text.includes('{{') && !text.includes('<')) return text;
@@ -1065,7 +1065,7 @@ export function createWorldbookModule(deps) {
         }
         return resolveVariableMacros(text, context);
     }
-    
+
     async function renderPromptTemplateText(value, message, index, state) {
         let text = substituteTemplateText(value);
         if (!/<%[=_\-#]?/.test(text)) return text;
@@ -1094,7 +1094,7 @@ export function createWorldbookModule(deps) {
             throw new Error(`第 ${index + 1} 个触发条目的 EJS 解析失败：${error?.message || error}`);
         }
     }
-    
+
     async function simulateWorldbookTriggers() {
         if (!worldbookBook) return notify('请先选择一本世界书', 'warning');
         if (worldbookSimulation?.book === worldbookBook && !worldbookSimulation.last) {
@@ -1237,14 +1237,18 @@ export function createWorldbookModule(deps) {
             : '<div class="ctb-hint">最近 2 层没有触发当前世界书的关键词条目。</div>';
         return `<div class="ctb-worldbook-simulation"><div class="ctb-worldbook-simulation-head"><strong>触发结果：${worldbookSimulation.triggered.length} 条 · 总字数 ${Number(worldbookSimulation.totalCharacters) || 0}</strong><span>扫描 ${escapeHTML(floorText)} · 已开启 ${worldbookSimulation.scanned} 条</span></div><div class="ctb-worldbook-simulation-list" data-ctb-scroll-key="worldbook-simulation-list">${items}</div></div>`;
     }
-    
+
     function renderWorldbookLogicOptions(value) {
         return ['AND ANY · 任一', 'NOT ALL · 不全有', 'NOT ANY · 一个都没有', 'AND ALL · 全部']
             .map((label, index) => `<option value="${index}"${Number(value ?? 0) === index ? ' selected' : ''}>${label}</option>`).join('');
     }
 
-    function renderEntrySettings(draft, comparing = false) {
+    function renderEntryFields(draft, comparing = false) {
         const prefix = comparing ? 'ctb-worldbook-compare-' : 'ctb-worldbook-';
+        const position = Number(draft.position ?? 0);
+        const positionOptions = WORLDBOOK_POSITIONS
+            .filter(item => comparing || item.value !== 7 || position === 7)
+            .map(item => `<option value="${item.value}"${position === item.value ? ' selected' : ''}>${item.label}</option>`).join('');
         return `<details class="ctb-entry-settings">
             <summary>名称、关键词与递归${comparing ? '' : `<span data-worldbook-draft-status>${worldbookDraftDirty ? '当前条目有未暂存修改' : ''}</span>`}</summary>
             <div class="ctb-worldbook-editor-grid">
@@ -1257,22 +1261,18 @@ export function createWorldbookModule(deps) {
                 <label class="ctb-check"><input id="${prefix}exclude-recursion" type="checkbox"${draft.excludeRecursion ? ' checked' : ''}> 不可递归</label>
                 <label class="ctb-check"><input id="${prefix}prevent-recursion" type="checkbox"${draft.preventRecursion ? ' checked' : ''}> 阻止进一步递归</label>
             </div>
-        </details>`;
+        </details>
+        ${renderTextEditor(prefix + 'content', draft.content || '', escapeHTML)}
+        <div class="ctb-inline ctb-manager-fields">
+            <label class="ctb-mini-field">优先级 <input class="ctb-input" id="${prefix}order" type="number" value="${escapeHTML(draft.order ?? 100)}"></label>
+            <label class="ctb-mini-field">深度 <input class="ctb-input" id="${prefix}depth" type="number" min="0" value="${escapeHTML(draft.depth ?? 4)}"></label>
+            <label class="ctb-mini-field">位置 <select class="ctb-input" id="${prefix}position">${positionOptions}</select></label>
+        </div>`;
     }
 
     function renderWorldbookInlineEditor(record) {
-        const draft = worldbookDraft || record.raw || {};
-        const positionItems = WORLDBOOK_POSITIONS.filter((item) => item.value !== 7);
-        if (Number(draft.position) === 7) positionItems.push({ value: 7, label: '命名出口（保留现有设置）' });
-        const positionOptions = positionItems.map((item) => `<option value="${item.value}"${Number(draft.position ?? 0) === item.value ? ' selected' : ''}>${item.label}</option>`).join('');
         return `<div class="ctb-worldbook-inline-editor">
-            ${renderEntrySettings(draft)}
-            ${renderTextEditor('ctb-worldbook-content', draft.content || '', escapeHTML)}
-            <div class="ctb-inline ctb-manager-fields">
-                <label class="ctb-mini-field">优先级 <input class="ctb-input" id="ctb-worldbook-order" type="number" value="${escapeHTML(draft.order ?? 100)}"></label>
-                <label class="ctb-mini-field">深度 <input class="ctb-input" id="ctb-worldbook-depth" type="number" min="0" value="${escapeHTML(draft.depth ?? 4)}"></label>
-                <label class="ctb-mini-field">位置 <select class="ctb-input" id="ctb-worldbook-position">${positionOptions}</select></label>
-            </div>
+            ${renderEntryFields(worldbookDraft || record.raw || {})}
             <div class="ctb-inline ctb-manager-actions">
                 <button type="button" class="ctb-button" data-action="discard-worldbook-entry">放弃本条修改</button>
                 <button type="button" class="ctb-button ctb-primary" data-action="apply-worldbook-entry">暂存条目</button>
@@ -1283,15 +1283,8 @@ export function createWorldbookModule(deps) {
     function renderWorldbookCompareDraftFields() {
         const draft = worldbookCompareDraft?.raw;
         if (!draft) return '';
-        const positionOptions = WORLDBOOK_POSITIONS.map((item) => `<option value="${item.value}"${Number(draft.position ?? 0) === item.value ? ' selected' : ''}>${item.label}</option>`).join('');
         return `<div class="ctb-worldbook-compare-editor">
-            ${renderEntrySettings(draft, true)}
-            ${renderTextEditor('ctb-worldbook-compare-content', draft.content || '', escapeHTML)}
-            <div class="ctb-inline ctb-worldbook-compare-numbers">
-                <label class="ctb-mini-field">优先级 <input class="ctb-input" id="ctb-worldbook-compare-order" type="number" value="${escapeHTML(draft.order ?? 100)}"></label>
-                <label class="ctb-mini-field">深度 <input class="ctb-input" id="ctb-worldbook-compare-depth" type="number" min="0" value="${escapeHTML(draft.depth ?? 4)}"></label>
-                <label class="ctb-mini-field">位置 <select class="ctb-input" id="ctb-worldbook-compare-position">${positionOptions}</select></label>
-            </div>
+            ${renderEntryFields(draft, true)}
             <div class="ctb-inline ctb-worldbook-compare-checks">
                 <label class="ctb-check"><input id="ctb-worldbook-compare-enabled" type="checkbox"${draft.disable ? '' : ' checked'}> 启用</label>
                 <label class="ctb-check"><input id="ctb-worldbook-compare-constant" type="checkbox"${draft.constant ? ' checked' : ''}> 常驻蓝灯</label>
@@ -1397,7 +1390,7 @@ export function createWorldbookModule(deps) {
             <div class="ctb-preset-compare-list ctb-worldbook-compare-list" data-ctb-scroll-key="worldbook-compare-list">${content}${rows.length > worldbookVisibleLimit ? `<button type="button" class="ctb-list-more" data-action="more-worldbook-entries">显示更多差异（共 ${rows.length} 条）</button>` : ''}</div>
         </div>`;
     }
-    
+
     function renderWorldbookRows(records) {
         return records.map((record) => {
             const expanded = record.uid === String(worldbookEditingUid) && !!worldbookDraft;
@@ -1427,7 +1420,7 @@ export function createWorldbookModule(deps) {
             </article>`;
         }).join('');
     }
-    
+
     function renderWorldbookTab() {
         const bindingEditor = bindings.render();
         if (bindingEditor) return bindingEditor;
@@ -1486,7 +1479,6 @@ export function createWorldbookModule(deps) {
                 <button type="button" class="ctb-button" data-action="create-worldbook">新建书</button>
                 <button type="button" class="ctb-button" data-action="rename-worldbook"${worldbookBook ? '' : ' disabled'}>重命名</button>
                 <button type="button" class="ctb-button ctb-danger" data-action="delete-worldbook"${worldbookBook ? '' : ' disabled'}>删除书</button>
-                ${infoButton('worldbook-save')}
             </div>
             <div class="ctb-wb-bar">
                 <div class="ctb-wb-search">
@@ -1649,5 +1641,6 @@ export function createWorldbookModule(deps) {
         handleAction,
         beforePanelClose,
         isWide: () => worldbookCompareOpen,
+        tipKey: () => bindings.tipKey() || (worldbookCompareOpen ? 'compareBooks' : null),
     };
 }

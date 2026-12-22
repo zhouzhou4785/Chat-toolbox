@@ -1,7 +1,7 @@
 import { normalizeComparableText, renderTextDifference, renderTextEditor } from './compare-diff.js';
 
 export function createPresetTransferModule(deps) {
-    const { host, getContext, deepClone, notify, renderPanel, getRoot, escapeHTML, infoButton, requestDialog, requestSaveBeforeClose } = deps;
+    const { host, getContext, deepClone, notify, renderPanel, getRoot, escapeHTML, requestDialog, requestSaveBeforeClose } = deps;
 
     let presetTransferLoading = false;
     let presetTransferLoadRevision = 0;
@@ -30,7 +30,7 @@ export function createPresetTransferModule(deps) {
         if (!manager) throw new Error('没有找到 Chat Completion 预设管理器，请先切换到可用的聊天补全接口');
         return manager;
     }
-    
+
     function presetTransferNames(manager) {
         if (typeof manager.getAllPresets === 'function') {
             const names = manager.getAllPresets();
@@ -40,7 +40,7 @@ export function createPresetTransferModule(deps) {
         if (Array.isArray(list.preset_names)) return list.preset_names.map(String).filter(Boolean);
         return Object.keys(list.preset_names || {});
     }
-    
+
     async function loadPresetTransferDocument(manager, name) {
         let data;
         if (typeof manager.getCompletionPresetByName === 'function') data = await manager.getCompletionPresetByName(name);
@@ -53,7 +53,7 @@ export function createPresetTransferModule(deps) {
         if (!data) throw new Error(`无法读取预设“${name}”`);
         return deepClone(data);
     }
-    
+
     /*
      * 预设条目模型
      *
@@ -66,13 +66,13 @@ export function createPresetTransferModule(deps) {
     function presetTransferEntryMatchesLoadMode(entry) {
         return presetTransferLoadModeValue === 'all' || Boolean(entry?.inserted && entry?.enabled);
     }
-    
+
     function presetEntryArrayInfo(document) {
         if (Array.isArray(document?.prompts)) return { key: 'prompts', entries: document.prompts };
         if (Array.isArray(document?.entries)) return { key: 'entries', entries: document.entries };
         throw new Error('所选预设没有可转移的提示词条目');
     }
-    
+
     function presetRawIdentifier(raw, index = 0) {
         if (raw && typeof raw === 'object') {
             const value = raw.identifier ?? raw.id ?? raw.uid;
@@ -80,7 +80,7 @@ export function createPresetTransferModule(deps) {
         }
         return `entry-${index}`;
     }
-    
+
     function presetMainPromptOrder(document, create = false) {
         if (!Array.isArray(document?.prompt_order)) {
             if (!create) return null;
@@ -94,7 +94,7 @@ export function createPresetTransferModule(deps) {
         if (group && !Array.isArray(group.order)) group.order = [];
         return group || null;
     }
-    
+
     function presetSetRawIdentifier(raw, id, key = 'prompts') {
         if (!raw || typeof raw !== 'object') return;
         if (key === 'prompts' || Object.prototype.hasOwnProperty.call(raw, 'identifier') || !('id' in raw && !('uid' in raw))) {
@@ -105,18 +105,18 @@ export function createPresetTransferModule(deps) {
         if (Object.prototype.hasOwnProperty.call(raw, 'id')) raw.id = String(id);
         else raw.uid = String(id);
     }
-    
+
     function presetEntryDisplayContent(raw) {
         if (!raw || typeof raw !== 'object') return String(raw ?? '');
         const value = raw.content ?? raw.prompt ?? raw.text ?? '';
         return typeof value === 'string' ? value : JSON.stringify(value);
     }
-    
+
     function presetEntryDisplayName(raw, index = 0) {
         if (!raw || typeof raw !== 'object') return `条目 ${index + 1}`;
         return String(raw.name || raw.comment || raw.title || raw.identifier || raw.id || `条目 ${index + 1}`);
     }
-    
+
     function presetTransferRecords(document) {
         const { entries } = presetEntryArrayInfo(document);
         const byId = new Map();
@@ -162,7 +162,7 @@ export function createPresetTransferModule(deps) {
         });
         return records;
     }
-    
+
     function uniquePresetIdentifier(raw, existing) {
         const original = presetRawIdentifier(raw, 0);
         let id = original || `ctb-prompt-${Date.now().toString(36)}`;
@@ -177,7 +177,7 @@ export function createPresetTransferModule(deps) {
         existing.add(id);
         return id;
     }
-    
+
     function uniquePresetName(raw, existingNames) {
         const original = presetEntryDisplayName(raw, 0) || '未命名条目';
         if (!existingNames.has(original)) {
@@ -190,11 +190,11 @@ export function createPresetTransferModule(deps) {
         existingNames.add(name);
         return name;
     }
-    
+
     function presetOrderIdentifier(item) {
         return String(item?.identifier ?? item?.id ?? item?.uid ?? '');
     }
-    
+
     function addPresetPromptOrders(document, items, anchor = { kind: 'top', anchorId: '' }) {
         const group = presetMainPromptOrder(document, true);
         if (!group) return;
@@ -210,7 +210,7 @@ export function createPresetTransferModule(deps) {
             enabled: item.enabled !== false,
         })));
     }
-    
+
     function removePresetPromptOrder(document, identifiers) {
         const set = new Set([...identifiers].map(String));
         if (!Array.isArray(document?.prompt_order)) return;
@@ -220,7 +220,7 @@ export function createPresetTransferModule(deps) {
             }
         }
     }
-    
+
     function placementCandidates() {
         const single = presetTransferModeValue === 'single';
         const entries = single ? presetTransferSourceEntries : presetTransferTargetEntries;
@@ -237,7 +237,7 @@ export function createPresetTransferModule(deps) {
     function presetSelectedRecords() {
         return presetTransferSourceEntries.filter(entry => !entry.marker && presetTransferSelected.has(entry.id));
     }
-    
+
     function verifyPresetOperation(document, ids) {
         const actual = new Set(presetEntryArrayInfo(document).entries.map(presetRawIdentifier));
         const ordered = new Set(presetMainPromptOrder(document)?.order.map(presetOrderIdentifier));
@@ -321,7 +321,7 @@ export function createPresetTransferModule(deps) {
             renderPanel();
         }
     }
-    
+
     async function loadPresetTransfer({ force = false } = {}) {
         if (presetTransferLoading && !force) return;
         const revision = ++presetTransferLoadRevision;
@@ -364,7 +364,7 @@ export function createPresetTransferModule(deps) {
             }
         }
     }
-    
+
     async function choosePresetTransferSide(side, name) {
         if (!(await stageOpenPresetDraft())) return;
         const next = String(name || '');
@@ -381,7 +381,7 @@ export function createPresetTransferModule(deps) {
         }
         return loadPresetTransfer({ force: true });
     }
-    
+
     async function swapPresetTransferSides() {
         if (presetTransferModeValue !== 'dual' || !presetTransferTarget) return;
         if (!(await stageOpenPresetDraft())) return;
@@ -390,7 +390,7 @@ export function createPresetTransferModule(deps) {
         presetTransferTarget = source;
         return loadPresetTransfer({ force: true });
     }
-    
+
     async function setPresetTransferMode(mode) {
         if (!(await stageOpenPresetDraft())) return;
         const next = mode === 'dual' ? 'dual' : 'single';
@@ -398,7 +398,7 @@ export function createPresetTransferModule(deps) {
         if (next === 'single') presetTransferTarget = '';
         await loadPresetTransfer({ force: true });
     }
-    
+
     function clonePresetEntriesIntoDocument(targetDocument, targetInfo, selected, anchor, { renameCopies = false } = {}) {
         const records = presetTransferRecords(targetDocument);
         const existingIds = new Set(records.map((entry) => String(entry.id)));
@@ -415,7 +415,7 @@ export function createPresetTransferModule(deps) {
         addPresetPromptOrders(targetDocument, clones, anchor);
         return clones.map((item) => String(item.identifier));
     }
-    
+
     function removePresetEntries(document, ids) {
         const { key, entries } = presetEntryArrayInfo(document);
         document[key] = entries.filter((raw, index) => !ids.has(presetRawIdentifier(raw, index)));
@@ -638,7 +638,7 @@ export function createPresetTransferModule(deps) {
         });
         return rows;
     }
-    
+
     function renderPresetPlacementControls() {
         const needsReference = presetTransferAnchor.kind === 'after';
         const candidates = needsReference ? placementCandidates() : [];
@@ -650,17 +650,17 @@ export function createPresetTransferModule(deps) {
         const placeButton = (kind, label) => `<button type="button" class="ctb-button ctb-placement-choice${requestedKind === kind ? ' is-active' : ''}" data-action="set-preset-anchor" data-preset-anchor-kind="${kind}">${label}</button>`;
         return `<div class="ctb-preset-placement" aria-label="条目放置位置"><div class="ctb-preset-placement-label"><strong>放到哪里</strong><span>复制或移动后写入${placementScope}</span></div><div class="ctb-preset-placement-main"><div class="ctb-placement-choices">${placeButton('top', '列表开头')}${placeButton('after', '所选条目后')}</div>${needsReference ? `<label class="ctb-placement-reference"><span>插入到哪条后面</span><select class="ctb-input" id="ctb-preset-transfer-anchor" aria-label="插入到哪条后面"${candidates.length ? '' : ' disabled'}>${referenceOptions}</select></label>` : ''}</div></div>`;
     }
-    
+
     function renderPresetDraftFields(saveLabel = '暂存条目') {
         const draft = presetTransferDraft;
         if (!draft) return '';
-        return `<label class="ctb-field"><span>名称</span><input class="ctb-input" id="ctb-preset-draft-name" value="${escapeHTML(draft.raw?.name || draft.raw?.comment || '')}"></label>
+        return `<label class="ctb-field"><span>名称</span><input class="ctb-input ctb-value" id="ctb-preset-draft-name" value="${escapeHTML(draft.raw?.name || draft.raw?.comment || '')}"></label>
             <label class="ctb-field"><span>角色</span><select class="ctb-input" id="ctb-preset-draft-role"><option value="system"${draft.raw?.role === 'system' ? ' selected' : ''}>system</option><option value="user"${draft.raw?.role === 'user' ? ' selected' : ''}>user</option><option value="assistant"${draft.raw?.role === 'assistant' ? ' selected' : ''}>assistant</option></select></label>
             ${renderTextEditor('ctb-preset-draft-content', presetEntryDisplayContent(draft.raw), escapeHTML)}
             <label class="ctb-check"><input type="checkbox" id="ctb-preset-draft-enabled"${draft.enabled !== false ? ' checked' : ''}>加入主发送顺序并启用</label>
             <div class="ctb-inline ctb-preset-draft-actions"><button type="button" class="ctb-button ctb-primary" data-action="save-preset-edit">${saveLabel}</button><button type="button" class="ctb-button" data-action="cancel-preset-edit">放弃本条修改</button></div>`;
     }
-    
+
     function renderPresetTransferTab() {
         if (!presetTransferLoadedOnce && !presetTransferLoading) host.setTimeout(() => loadPresetTransfer(), 0);
         let names = [];
@@ -683,7 +683,7 @@ export function createPresetTransferModule(deps) {
                 const checkbox = selectable ? `<input type="checkbox" data-preset-entry-id="${escapeHTML(id)}"${checked ? ' checked' : ''}${entry.marker ? ' disabled' : ''}>` : '';
                 const toggleAttrs = entry.marker ? ' disabled' : ` data-action="toggle-preset-entry" data-preset-entry-id="${escapeHTML(id)}" data-preset-side="${side}" aria-expanded="${expanded ? 'true' : 'false'}"`;
                 return `<article class="ctb-preset-entry${checked ? ' is-selected' : ''}${entry.marker ? ' is-locked' : ''}${expanded ? ' is-expanded' : ''}">
-                    <div class="ctb-preset-entry-head${selectable ? ' is-selectable' : ''}">${checkbox}<button type="button" class="ctb-preset-entry-title"${toggleAttrs}>${escapeHTML(entry.name)}</button><span class="ctb-preset-entry-status">${entry.inserted ? (entry.enabled ? '启用' : '停用') : '未加入主顺序'}</span><button type="button" class="ctb-preset-entry-chevron"${toggleAttrs} aria-label="${expanded ? '收起' : '展开'} ${escapeHTML(entry.name)}"><svg viewBox="0 0 16 16" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"></path></svg></button></div>
+                    <div class="ctb-preset-entry-head${selectable ? ' is-selectable' : ''}">${checkbox}<button type="button" class="ctb-preset-entry-title"${toggleAttrs}>${escapeHTML(entry.name)}</button><span class="ctb-preset-entry-status${entry.inserted && entry.enabled ? ' is-enabled' : ''}">${entry.inserted ? (entry.enabled ? '启用' : '停用') : '未加入主顺序'}</span><button type="button" class="ctb-preset-entry-chevron"${toggleAttrs} aria-label="${expanded ? '收起' : '展开'} ${escapeHTML(entry.name)}"><svg viewBox="0 0 16 16" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"></path></svg></button></div>
                     ${expanded ? `<div class="ctb-preset-entry-editor">${renderPresetDraftFields()}</div>` : ''}
                 </article>`;
             }).join('');
@@ -728,7 +728,6 @@ export function createPresetTransferModule(deps) {
             <div class="ctb-inline ctb-preset-modes">
                 <button type="button" class="ctb-button${mode === 'single' ? ' ctb-primary' : ''}" data-action="set-preset-transfer-mode" data-mode="single">单预设编辑</button>
                 <button type="button" class="ctb-button${mode === 'dual' ? ' ctb-primary' : ''}" data-action="set-preset-transfer-mode" data-mode="dual">双预设对比/转移</button>
-                ${infoButton('preset-transfer')}
                 <button type="button" class="ctb-button" data-action="refresh-preset-transfer">刷新</button>
             </div>
             <div class="ctb-inline ctb-preset-filter">
