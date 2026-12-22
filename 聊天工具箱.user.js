@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.3.4
+// @version      1.3.5
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
@@ -15,7 +15,7 @@ import { createPostEditModule } from './post-edit.js';
 (function () {
     'use strict';
 
-    const VERSION = '1.3.4';
+    const VERSION = '1.3.5';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
@@ -812,7 +812,13 @@ import { createPostEditModule } from './post-edit.js';
     }
 
     function renderPanel({ remember = true } = {}) {
-        if (!root || root.hidden) return;
+        if (destroyed || !root || root.hidden) return;
+        // 让迟到的读取结果等到放大编辑结束，避免重绘时丢失尚未确认的输入。
+        const editor = root.querySelector('.ctb-zoom[open]');
+        if (editor) {
+            editor.addEventListener('close', renderPanel, { once: true });
+            return;
+        }
         // 切换标签时，先保存当前标签的滚动位置，避免覆盖目标标签的滚动位置。
         if (remember) rememberPanelScroll(activeTab);
         const total = getChat().length;
@@ -1043,6 +1049,7 @@ import { createPostEditModule } from './post-edit.js';
         commandHandler = null;
         ifBranch.destroy();
         worldbook.destroy();
+        root?.querySelector('.ctb-zoom[open]')?.close();
         doc.getElementById(ROOT_ID)?.remove();
         doc.getElementById(ENTRY_ID)?.remove();
         doc.getElementById(SETTINGS_ID)?.remove();

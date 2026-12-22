@@ -130,11 +130,15 @@ export function renderTextDifference(leftValue, rightValue, escapeHTML, align = 
 }
 
 export function renderTextEditor(id, value, escapeHTML) {
+    const zoom = id === 'ctb-zoom-content';
     return `<div class="ctb-edit">
         <div class="ctb-inline ctb-edit-head">
-            <label for="${id}">条目内容</label>
+            <label for="${id}">${zoom ? '放大编辑' : '条目内容'}</label>
             <label class="ctb-check"><input type="checkbox" data-edit-toggle>对照</label>
             <button type="button" class="ctb-button" data-edit-restore hidden>恢复原文</button>
+            ${zoom ? '' : `<button type="button" class="ctb-expand-edit" data-expand-edit aria-label="放大编辑" title="放大编辑">
+                <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg>
+            </button>`}
         </div>
         <div class="ctb-edit-columns">
             <details open hidden><summary>原文 <small></small></summary><div class="ctb-edit-old"></div></details>
@@ -149,7 +153,66 @@ export function renderTextEditor(id, value, escapeHTML) {
     </div>`;
 }
 
+function expandEditor(button, escapeHTML, count) {
+    const box = button.closest('.ctb-edit');
+    const source = box.querySelector('textarea');
+    const dialog = document.createElement('dialog');
+    dialog.className = 'ctb-zoom';
+    dialog.setAttribute('aria-label', '放大编辑');
+    dialog.innerHTML = renderTextEditor('ctb-zoom-content', source.value, escapeHTML) + `
+        <div class="ctb-inline ctb-zoom-actions">
+            <span></span>
+            <button type="button" class="ctb-button" data-zoom-cancel>取消</button>
+            <button type="button" class="ctb-button ctb-primary" data-zoom-ok>确定</button>
+        </div>`;
+    const area = dialog.querySelector('textarea');
+    const counter = dialog.querySelector('.ctb-zoom-actions span');
+    const updateCount = () => { counter.textContent = count(area.value) + ' 字'; };
+    const viewport = window.visualViewport;
+    const fit = () => {
+        dialog.style.setProperty('--ctb-vh', viewport.height + 'px');
+        dialog.style.setProperty('--ctb-top', viewport.offsetTop + 'px');
+    };
+    dialog.querySelector('[data-zoom-cancel]').onclick = () => dialog.close();
+    dialog.querySelector('[data-zoom-ok]').onclick = () => {
+        if (source.isConnected && source.value !== area.value) {
+            const top = source.scrollTop;
+            source.value = area.value;
+            source.setSelectionRange(area.selectionStart, area.selectionEnd);
+            source.scrollTop = top;
+            source.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        dialog.close();
+    };
+    dialog.onclose = () => {
+        viewport?.removeEventListener('resize', fit);
+        viewport?.removeEventListener('scroll', fit);
+        dialog.remove();
+    };
+    area.addEventListener('input', updateCount);
+    updateCount();
+    button.closest('.ctb-card').appendChild(dialog);
+    if (viewport) {
+        fit();
+        viewport.addEventListener('resize', fit);
+        viewport.addEventListener('scroll', fit);
+    }
+    area.autofocus = true;
+    dialog.showModal();
+    if (box.querySelector('[data-edit-toggle]').checked) {
+        dialog.querySelector('[data-edit-toggle]').click();
+        dialog.querySelector('details').open = box.querySelector('details').open;
+    }
+    area.focus({ preventScroll: true });
+    area.setSelectionRange(source.selectionStart, source.selectionEnd);
+    area.scrollTop = source.scrollTop;
+}
+
 export function bindTextComparison(root, getOriginal, escapeHTML, count) {
+    root.addEventListener('click', event => {
+        const button = event.target.closest('[data-expand-edit]');
+        if (button) expandEditor(button, escapeHTML, count);
+    });
     root.addEventListener('change', event => {
         const toggle = event.target;
         if (!toggle.matches('[data-edit-toggle]')) return;

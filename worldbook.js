@@ -964,25 +964,14 @@ export function createWorldbookModule(deps) {
         syncSaveStatus();
     }
 
-    function setWorldbookRecursionFlags(raw) {
-        raw.excludeRecursion = true;
-        raw.preventRecursion = true;
-    }
-
-    function enableCurrentWorldbookRecursionGuards() {
-        if (!worldbookDraft || !worldbookEditingUid) return;
-        setWorldbookRecursionFlags(worldbookDraft);
-        markWorldbookDraftDirty();
-        renderPanel();
-    }
-    
     function enableSelectedWorldbookRecursionGuards() {
         if (!worldbookSelected.size) return notify('请先勾选要处理的世界书条目', 'warning');
         stageWorldbookDraft();
         let count = 0;
         worldbookEntries.forEach((record) => {
             if (!worldbookSelected.has(record.uid)) return;
-            setWorldbookRecursionFlags(record.raw);
+            record.raw.excludeRecursion = true;
+            record.raw.preventRecursion = true;
             count += 1;
         });
         if (count) markWorldbookDirty();
@@ -1254,30 +1243,35 @@ export function createWorldbookModule(deps) {
             .map((label, index) => `<option value="${index}"${Number(value ?? 0) === index ? ' selected' : ''}>${label}</option>`).join('');
     }
 
+    function renderEntrySettings(draft, comparing = false) {
+        const prefix = comparing ? 'ctb-worldbook-compare-' : 'ctb-worldbook-';
+        return `<details class="ctb-entry-settings">
+            <summary>名称、关键词与递归${comparing ? '' : `<span data-worldbook-draft-status>${worldbookDraftDirty ? '当前条目有未暂存修改' : ''}</span>`}</summary>
+            <div class="ctb-worldbook-editor-grid">
+                <label class="ctb-field"><span>名称</span><input class="ctb-input" id="${prefix}comment" placeholder="条目名称" value="${escapeHTML(draft.comment || '')}"></label>
+                <label class="ctb-field"><span>关键词逻辑</span><select class="ctb-input" id="${prefix}selective-logic">${renderWorldbookLogicOptions(draft.selectiveLogic)}</select></label>
+                <label class="ctb-field"><span>关键词</span><input class="ctb-input" id="${prefix}keys" placeholder="多个关键词用逗号分隔" value="${escapeHTML((Array.isArray(draft.key) ? draft.key : []).join(', '))}"></label>
+                <label class="ctb-field"><span>次要关键词</span><input class="ctb-input" id="${prefix}keysecondary" placeholder="可选；多个关键词用逗号分隔" value="${escapeHTML((Array.isArray(draft.keysecondary) ? draft.keysecondary : []).join(', '))}"></label>
+            </div>
+            <div class="ctb-inline ctb-manager-checks">
+                <label class="ctb-check"><input id="${prefix}exclude-recursion" type="checkbox"${draft.excludeRecursion ? ' checked' : ''}> 不可递归</label>
+                <label class="ctb-check"><input id="${prefix}prevent-recursion" type="checkbox"${draft.preventRecursion ? ' checked' : ''}> 阻止进一步递归</label>
+            </div>
+        </details>`;
+    }
+
     function renderWorldbookInlineEditor(record) {
         const draft = worldbookDraft || record.raw || {};
         const positionItems = WORLDBOOK_POSITIONS.filter((item) => item.value !== 7);
         if (Number(draft.position) === 7) positionItems.push({ value: 7, label: '命名出口（保留现有设置）' });
         const positionOptions = positionItems.map((item) => `<option value="${item.value}"${Number(draft.position ?? 0) === item.value ? ' selected' : ''}>${item.label}</option>`).join('');
-        const logicOptions = renderWorldbookLogicOptions(draft.selectiveLogic);
         return `<div class="ctb-worldbook-inline-editor">
-            <div class="ctb-worldbook-inline-editor-head"><strong>编辑条目</strong><span data-worldbook-draft-status>${worldbookDraftDirty ? '当前条目有未暂存修改' : '已载入'}</span></div>
-            <div class="ctb-worldbook-editor-grid">
-                <label class="ctb-field"><span>名称</span><input class="ctb-input" id="ctb-worldbook-comment" placeholder="条目名称" value="${escapeHTML(draft.comment || '')}"></label>
-                <label class="ctb-field"><span>关键词逻辑</span><select class="ctb-input" id="ctb-worldbook-selective-logic">${logicOptions}</select></label>
-                <label class="ctb-field"><span>关键词</span><input class="ctb-input" id="ctb-worldbook-keys" placeholder="多个关键词用逗号分隔" value="${escapeHTML((Array.isArray(draft.key) ? draft.key : []).join(', '))}"></label>
-                <label class="ctb-field"><span>次要关键词</span><input class="ctb-input" id="ctb-worldbook-keysecondary" placeholder="可选；多个关键词用逗号分隔" value="${escapeHTML((Array.isArray(draft.keysecondary) ? draft.keysecondary : []).join(', '))}"></label>
-            </div>
+            ${renderEntrySettings(draft)}
             ${renderTextEditor('ctb-worldbook-content', draft.content || '', escapeHTML)}
             <div class="ctb-inline ctb-manager-fields">
                 <label class="ctb-mini-field">优先级 <input class="ctb-input" id="ctb-worldbook-order" type="number" value="${escapeHTML(draft.order ?? 100)}"></label>
                 <label class="ctb-mini-field">深度 <input class="ctb-input" id="ctb-worldbook-depth" type="number" min="0" value="${escapeHTML(draft.depth ?? 4)}"></label>
                 <label class="ctb-mini-field">位置 <select class="ctb-input" id="ctb-worldbook-position">${positionOptions}</select></label>
-            </div>
-            <div class="ctb-inline ctb-manager-checks">
-                <label class="ctb-check"><input id="ctb-worldbook-exclude-recursion" type="checkbox"${draft.excludeRecursion ? ' checked' : ''}> 不可递归</label>
-                <label class="ctb-check"><input id="ctb-worldbook-prevent-recursion" type="checkbox"${draft.preventRecursion ? ' checked' : ''}> 阻止进一步递归</label>
-                <button type="button" class="ctb-button ctb-recursion-quick" data-action="enable-worldbook-recursion-guards" title="同时勾选不可递归和阻止进一步递归">一键开启递归保护</button>
             </div>
             <div class="ctb-inline ctb-manager-actions">
                 <button type="button" class="ctb-button" data-action="discard-worldbook-entry">放弃本条修改</button>
@@ -1290,14 +1284,8 @@ export function createWorldbookModule(deps) {
         const draft = worldbookCompareDraft?.raw;
         if (!draft) return '';
         const positionOptions = WORLDBOOK_POSITIONS.map((item) => `<option value="${item.value}"${Number(draft.position ?? 0) === item.value ? ' selected' : ''}>${item.label}</option>`).join('');
-        const logicOptions = renderWorldbookLogicOptions(draft.selectiveLogic);
         return `<div class="ctb-worldbook-compare-editor">
-            <div class="ctb-worldbook-compare-editor-grid">
-                <label class="ctb-field"><span>名称</span><input class="ctb-input" id="ctb-worldbook-compare-comment" value="${escapeHTML(draft.comment || '')}"></label>
-                <label class="ctb-field"><span>关键词逻辑</span><select class="ctb-input" id="ctb-worldbook-compare-selective-logic">${logicOptions}</select></label>
-                <label class="ctb-field"><span>关键词</span><input class="ctb-input" id="ctb-worldbook-compare-keys" value="${escapeHTML((Array.isArray(draft.key) ? draft.key : []).join(', '))}"></label>
-                <label class="ctb-field"><span>次要关键词</span><input class="ctb-input" id="ctb-worldbook-compare-keysecondary" value="${escapeHTML((Array.isArray(draft.keysecondary) ? draft.keysecondary : []).join(', '))}"></label>
-            </div>
+            ${renderEntrySettings(draft, true)}
             ${renderTextEditor('ctb-worldbook-compare-content', draft.content || '', escapeHTML)}
             <div class="ctb-inline ctb-worldbook-compare-numbers">
                 <label class="ctb-mini-field">优先级 <input class="ctb-input" id="ctb-worldbook-compare-order" type="number" value="${escapeHTML(draft.order ?? 100)}"></label>
@@ -1307,8 +1295,6 @@ export function createWorldbookModule(deps) {
             <div class="ctb-inline ctb-worldbook-compare-checks">
                 <label class="ctb-check"><input id="ctb-worldbook-compare-enabled" type="checkbox"${draft.disable ? '' : ' checked'}> 启用</label>
                 <label class="ctb-check"><input id="ctb-worldbook-compare-constant" type="checkbox"${draft.constant ? ' checked' : ''}> 常驻蓝灯</label>
-                <label class="ctb-check"><input id="ctb-worldbook-compare-exclude-recursion" type="checkbox"${draft.excludeRecursion ? ' checked' : ''}> 不可递归</label>
-                <label class="ctb-check"><input id="ctb-worldbook-compare-prevent-recursion" type="checkbox"${draft.preventRecursion ? ' checked' : ''}> 阻止进一步递归</label>
             </div>
             <div class="ctb-inline"><button type="button" class="ctb-button ctb-primary" data-action="save-worldbook-compare-edit">保存此侧</button><button type="button" class="ctb-button" data-action="cancel-worldbook-compare-edit">收起</button></div>
         </div>`;
@@ -1638,7 +1624,6 @@ export function createWorldbookModule(deps) {
             case 'toggle-worldbook-enabled': toggleWorldbookFlag(data.worldbookUid, 'disable', button); return true;
             case 'select-all-worldbook-entries': setWorldbookSelection('all'); return true;
             case 'clear-worldbook-selection': setWorldbookSelection('clear'); return true;
-            case 'enable-worldbook-recursion-guards': enableCurrentWorldbookRecursionGuards(); return true;
             case 'enable-selected-worldbook-recursion-guards': enableSelectedWorldbookRecursionGuards(); return true;
             case 'apply-worldbook-entry': applyWorldbookDraft(); return true;
             case 'discard-worldbook-entry': discardWorldbookDraft(); return true;
