@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.3.9
+// @version      1.3.10
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
@@ -15,7 +15,7 @@ import { createPostEditModule } from './post-edit.js';
 (function () {
     'use strict';
 
-    const VERSION = '1.3.9';
+    const VERSION = '1.3.10';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
@@ -54,7 +54,7 @@ import { createPostEditModule } from './post-edit.js';
     const PAGE_TIPS = Object.freeze({
         search: '替换后记得保存，关闭会丢弃暂存。',
         cleanup: '清理会移除成对标签和里面的文字，保存后写入聊天。',
-        json: '完整消息 JSON 只能查找，不能替换。',
+        json: '正文和所有回复版本可替换，其他字段只读。\\n 表示换行。',
         worldbook: '“模拟”看最近两层；“上轮触发”看酒馆实际命中的条目。',
         bookSetup: '先在酒馆全局开启用书，条目按聊天单独勾选。',
         binding: '选 0 条表示全关；取消勾选则跟随全局。',
@@ -530,8 +530,7 @@ import { createPostEditModule } from './post-edit.js';
             return entries.every((entry) => {
                 const message = messages[entry.rawIndex];
                 if (!message) return false;
-                const actual = entry.field === 'force_avatar' ? message.force_avatar : entry.field === 'name' ? String(message.name ?? '') : messageText(message);
-                return actual === entry.after;
+                return searchExport.matchesSavedField(message, entry);
             });
         } catch (error) {
             if (error?.name !== 'AbortError') console.warn('[聊天工具箱] 保存核验暂时不可用', error);

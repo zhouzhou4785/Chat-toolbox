@@ -6,7 +6,7 @@
     "js": "聊天工具箱.user.js",
     "css": "style.css",
     "author": "zhouzhou4785",
-    "version": "1.3.9",
+    "version": "1.3.10",
     "homePage": "https://github.com/zhouzhou4785/Chat-toolbox",
     "auto_update": true
 }

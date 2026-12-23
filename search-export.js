@@ -59,16 +59,39 @@ export function createSearchExportModule(deps) {
         return max;
     }
 
-    function fieldValue(row, scope) {
-        if (scope === 'mes') {
-            const staged = dirtyChanges.get(dirtyKey(row.rawIndex, scope));
-            if (staged && staged.message === row.raw) return staged.after;
-            return row.text;
+    function fieldValue(row, field) {
+        const staged = dirtyChanges.get(dirtyKey(row.rawIndex, field));
+        if (staged?.message === row.raw && replyMatches(staged, row.raw)) return staged.after;
+        return field === 'mes' ? row.text : row.raw.swipes[field];
+    }
+
+    // mes 和当前 swipe 是同一份正文；数字字段只表示未选中的回复。
+    function* textFields(row) {
+        yield 'mes';
+        const { swipes, swipe_id: selected } = row.raw;
+        if (Array.isArray(swipes)) {
+            for (let i = 0; i < swipes.length; i++) {
+                if (i !== selected && typeof swipes[i] === 'string') yield i;
+            }
         }
-        if (scope === 'json') {
-            try { return JSON.stringify(row.raw); } catch (_) { return ''; }
+    }
+
+    function jsonInput(value) {
+        const escapes = { n: '\n', r: '\r', t: '\t', '\\': '\\', '"': '"' };
+        return value.replace(/\\([nrt\\"])/g, (_, key) => escapes[key]);
+    }
+
+    function* searchFields(row) {
+        if (ui.scope !== 'json') {
+            yield { field: 'mes', value: fieldValue(row, 'mes') };
+            return;
         }
-        return row.text;
+        for (const field of textFields(row)) yield { field, value: fieldValue(row, field) };
+        // 只读部分不能与正文拼接后再替换。
+        const metadata = { ...row.raw };
+        delete metadata.mes;
+        delete metadata.swipes;
+        yield { field: null, value: JSON.stringify(metadata) };
     }
 
     function compileRegex(input) {
@@ -129,7 +152,7 @@ export function createSearchExportModule(deps) {
         const source = String(text ?? '');
         const left = Math.max(0, start - 22);
         const right = Math.min(source.length, start + Math.max(length, 1) + 58);
-        const compact = (value) => String(value ?? '').replace(/\s+/g, ' ');
+        const compact = value => ui.scope === 'json' ? value.replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\t/g, '\\t') : value.replace(/\s+/g, ' ');
         return {
             before: compact(`${left ? '…' : ''}${source.slice(left, start)}`),
             match: compact(source.slice(start, start + length)),
@@ -157,7 +180,9 @@ export function createSearchExportModule(deps) {
     }
 
     function searchPattern() {
-        return ui.regex ? compileRegex(ui.query) : new RegExp(escapeRegex(ui.query), 'gi');
+        if (ui.regex) return compileRegex(ui.query);
+        const query = ui.scope === 'json' ? jsonInput(ui.query) : ui.query;
+        return new RegExp(escapeRegex(query), 'gi');
     }
 
     function searchKey() {
@@ -189,20 +214,23 @@ export function createSearchExportModule(deps) {
         try {
             const found = [];
             const regex = searchPattern();
+            const metaPattern = ui.scope === 'json' && !ui.regex ? new RegExp(escapeRegex(ui.query), 'gi') : regex;
             const tag = searchTagName();
             rows: for (const row of iterateRows()) {
-                const value = fieldValue(row, ui.scope);
-                if (!value) continue;
                 let occurrence = 0;
-                for (const [lo, hi] of searchRanges(value, tag)) {
-                    const segment = value.slice(lo, hi);
-                    for (const match of segment.matchAll(regex)) {
-                        found.push({
-                            rawIndex: row.rawIndex, id: row.id, name: row.name, scope: ui.scope,
-                            scanned: value, lo, hi, start: lo + match.index, match: match[0],
-                            occurrence: ++occurrence,
-                        });
-                        if (found.length >= MAX_RESULTS) break rows;
+                for (const { field, value } of searchFields(row)) {
+                    if (!value) continue;
+                    for (const [lo, hi] of searchRanges(value, tag)) {
+                        const segment = value.slice(lo, hi);
+                        for (const match of segment.matchAll(field === null ? metaPattern : regex)) {
+                            found.push({
+                                rawIndex: row.rawIndex, id: row.id, name: row.name, field,
+                                message: row.raw, swipeId: row.raw.swipe_id,
+                                scanned: value, lo, hi, start: lo + match.index, match: match[0],
+                                occurrence: ++occurrence,
+                            });
+                            if (found.length >= MAX_RESULTS) break rows;
+                        }
                     }
                 }
             }
@@ -286,7 +314,7 @@ export function createSearchExportModule(deps) {
         const key = chatKey();
         const rawIndexes = [...new Set(entries.map(entry => entry.rawIndex))];
         const textIndexes = new Set(entries.filter(entry => entry.field === 'mes').map(entry => entry.rawIndex));
-        const identityIndexes = new Set(entries.filter(entry => entry.field !== 'mes').map(entry => entry.rawIndex));
+        const identityIndexes = new Set(entries.filter(entry => entry.field === 'name' || entry.field === 'force_avatar').map(entry => entry.rawIndex));
         const total = rawIndexes.length;
         for (let start = 0; start < total; start += 20) {
             if (key !== chatKey()) return;
@@ -318,15 +346,45 @@ export function createSearchExportModule(deps) {
     }
 
     function actualFieldValue(message, field) {
+        if (typeof field === 'number') return message.swipes?.[field];
         return field === 'force_avatar' ? message.force_avatar : field === 'name' ? String(message.name ?? '') : messageText(message);
+    }
+
+    function guardJsonEdit(entry, message) {
+        entry.jsonText = true;
+        entry.message = message;
+        entry.swipeId = message.swipe_id;
+        entry.swipeCount = message.swipes?.length;
+        validateReply(entry);
+    }
+
+    function replyMatches(entry, message) {
+        if (!entry.jsonText) return true;
+        const { swipes } = message;
+        if (typeof message.mes !== 'string' || entry.swipeId !== message.swipe_id || entry.swipeCount !== swipes?.length) return false;
+        if (swipes == null) return true;
+        return Array.isArray(swipes) && (!swipes.length ||
+            (Number.isInteger(entry.swipeId) && swipes[entry.swipeId] === message.mes));
+    }
+
+    function matchesSavedField(message, entry) {
+        return replyMatches(entry, message) && actualFieldValue(message, entry.field) === entry.after;
+    }
+
+    function validateReply(entry) {
+        if (!replyMatches(entry, entry.message)) {
+            throw new Error(`楼层 #${messageId(entry.message, entry.rawIndex)} 的正文或回复版本已变化，请重新检查`);
+        }
     }
 
     function stageEntries(entries, label) {
         const key = chatKey();
         const chat = getChat();
-        if ([...dirtyChanges.values()].some(entry => entry.chatKey !== key || chat[entry.rawIndex] !== entry.message)) {
-            notify('聊天或楼层已变化，请关闭工具箱后重新操作', 'warning');
-            return false;
+        for (const staged of dirtyChanges.values()) {
+            if (staged.chatKey !== key || chat[staged.rawIndex] !== staged.message || !replyMatches(staged, staged.message)) {
+                notify('聊天、楼层或回复版本已变化，请核对暂存后再操作', 'warning');
+                return false;
+            }
         }
         for (const entry of entries) {
             const { rawIndex, field, after } = entry;
@@ -335,7 +393,7 @@ export function createSearchExportModule(deps) {
             const existing = dirtyChanges.get(id);
             const before = existing ? existing.before : actualFieldValue(message, field);
             if (before === after) dirtyChanges.delete(id);
-            else dirtyChanges.set(id, { rawIndex, field, before, after, chatKey: key, message });
+            else dirtyChanges.set(id, { ...existing, ...entry, before, chatKey: key, message });
             entry.message = message;
         }
         lastUndo = label ? { entries, label, staged: true, chatKey: key } : null;
@@ -346,17 +404,26 @@ export function createSearchExportModule(deps) {
         lastUndo = { entries, label, chatKey: entries[0].chatKey ?? chatKey() };
     }
 
-    function writeChatField(message, field, value) {
-        if (field === 'mes') setMessageText(message, value);
+    function writeChatField(entry, value) {
+        const { message, field } = entry;
+        if (entry.jsonText) {
+            const slot = field === 'mes' ? entry.swipeId : field;
+            if (entry.swipeCount) message.swipes[slot] = value;
+            if (!entry.swipeCount || slot === message.swipe_id) message.mes = value;
+        } else if (field === 'mes') setMessageText(message, value);
         else if (value === undefined) delete message[field];
         else message[field] = value;
     }
 
     function revertChatWrites(entries, from, to) {
         for (const entry of entries) {
-            if (actualFieldValue(entry.message, entry.field) === entry[from]) {
-                writeChatField(entry.message, entry.field, entry[to]);
-            }
+            const { message, field } = entry;
+            if (entry.jsonText && entry.swipeCount) {
+                const slot = field === 'mes' ? entry.swipeId : field;
+                if (message.swipes?.[slot] !== entry[from]) continue;
+                if (message.swipe_id === slot && message.mes !== entry[from]) continue;
+            } else if (actualFieldValue(message, field) !== entry[from]) continue;
+            writeChatField(entry, entry[to]);
         }
     }
 
@@ -376,12 +443,12 @@ export function createSearchExportModule(deps) {
             notify(`已撤销暂存操作：${backup.label}`, 'success');
             return;
         }
-        if (backup.entries.some(entry => actualFieldValue(chat[entry.rawIndex], entry.field) !== entry.after)) {
+        if (backup.entries.some(entry => !matchesSavedField(chat[entry.rawIndex], entry))) {
             return notify('楼层在保存后已被修改，不能撤销覆盖新内容', 'warning');
         }
         searchSaveState.saving = true;
         try {
-            for (const entry of backup.entries) writeChatField(entry.message, entry.field, entry.before);
+            for (const entry of backup.entries) writeChatField(entry, entry.before);
             if (!(await saveChat())) throw new Error('撤销保存失败，请重试');
             lastUndo = null;
             if (backup.chatKey === chatKey()) await refreshChangedRows(backup.entries);
@@ -396,7 +463,8 @@ export function createSearchExportModule(deps) {
     }
 
     function replacementValue() {
-        return ui.regex ? ui.replacement : () => ui.replacement;
+        const value = ui.scope === 'json' ? jsonInput(ui.replacement) : ui.replacement;
+        return ui.regex ? value : () => value;
     }
 
     function resultReplacement(result, value) {
@@ -409,25 +477,28 @@ export function createSearchExportModule(deps) {
     }
 
     function nextReplacementIndex(previous) {
-        const next = results.findIndex(item => item.rawIndex > previous.rawIndex
-            || (item.rawIndex === previous.rawIndex && item.start >= previous.start));
+        const index = field => field === 'mes' ? -1 : field ?? Infinity;
+        const next = results.findIndex(item => item.rawIndex > previous.rawIndex || (item.rawIndex === previous.rawIndex &&
+            (index(item.field) > index(previous.field) || (item.field === previous.field && item.start >= previous.start))));
         if (next < 0) return 0;
         const hit = results[next];
-        const same = hit.rawIndex === previous.rawIndex && hit.start === previous.start && hit.match === previous.match;
+        const same = hit.rawIndex === previous.rawIndex && hit.field === previous.field && hit.start === previous.start && hit.match === previous.match;
         return same ? (next + 1) % results.length : next;
     }
 
     function replaceCurrent() {
-        if (ui.scope === 'json') return notify('完整消息 JSON 仅用于查找，不能直接替换', 'warning');
         const result = selectedResult();
         if (!result) return notify('请先查找并选择一个结果', 'warning');
+        if (result.field === null) return notify('此字段只读，仅可替换正文和回复版本', 'info');
         const message = getChat()[result.rawIndex];
-        if (!message) return notify('原消息已经不存在，请重新查找', 'warning');
+        if (message !== result.message || message.swipe_id !== result.swipeId) return notify('楼层或回复版本已变化，请重新查找', 'warning');
         try {
-            const before = fieldValue(chatRow(message, result.rawIndex), result.scope);
+            const before = fieldValue(chatRow(message, result.rawIndex), result.field);
             const next = resultReplacement(result, before);
             if (next === before) return notify('替换后内容没有变化', 'info');
-            if (!stageEntries([{ rawIndex: result.rawIndex, field: result.scope, before, after: next }], `替换楼层 #${result.id}`)) return;
+            const entry = { rawIndex: result.rawIndex, field: result.field, before, after: next };
+            if (ui.scope === 'json') guardJsonEdit(entry, message);
+            if (!stageEntries([entry], `替换楼层 #${result.id}`)) return;
             executeSearch({ replaced: result, silent: true });
             notify(`已暂存并定位到下一处；聊天界面尚未改动，当前 ${messageCount(dirtyChanges.values())} 条待保存`, 'success');
         } catch (error) {
@@ -435,11 +506,61 @@ export function createSearchExportModule(deps) {
         }
     }
 
+    async function replaceJsonText() {
+        const key = searchKey();
+        const changes = [];
+        let count = 0;
+        try {
+            const pattern = searchPattern();
+            const replacement = replacementValue();
+            const source = getChat();
+            for (const hit of results) {
+                if (hit.field === null) continue;
+                const message = source[hit.rawIndex];
+                if (message !== hit.message || message.swipe_id !== hit.swipeId ||
+                    fieldValue(chatRow(message, hit.rawIndex), hit.field) !== hit.scanned) {
+                    throw new Error(`楼层 #${hit.id} 已变化，请重新查找`);
+                }
+            }
+            for (const row of iterateRows()) {
+                for (const field of textFields(row)) {
+                    const before = fieldValue(row, field);
+                    if (!before) continue;
+                    const after = before.replace(pattern, replacement);
+                    if (before === after) continue;
+                    const entry = { rawIndex: row.rawIndex, field, before, after };
+                    guardJsonEdit(entry, row.raw);
+                    changes.push(entry);
+                    for (const _ of before.matchAll(pattern)) count++;
+                }
+            }
+            if (!changes.length) return notify('正文和回复版本没有可替换的内容，其他字段只读', 'info');
+            const confirmed = await requestDialog({
+                title: '确认整体替换',
+                message: `将替换 ${messageCount(changes)} 层、${count} 处匹配，包含备用回复。其他字段不变。\n点击“保存修改”才写入聊天。`,
+            });
+            if (!confirmed || key !== searchKey()) return;
+            const chat = getChat();
+            for (const entry of changes) {
+                const { message, rawIndex, field, before } = entry;
+                validateReply(entry);
+                if (chat[rawIndex] !== message || fieldValue(chatRow(message, rawIndex), field) !== before) {
+                    throw new Error(`楼层 #${messageId(message, rawIndex)} 已变化，请重新查找`);
+                }
+            }
+        } catch (error) {
+            return notify(error.message, 'error');
+        }
+        if (!stageEntries(changes, `替换正文和回复版本 ${count} 处`)) return;
+        executeSearch({ silent: true });
+        notify(`已暂存 ${messageCount(changes)} 层修改`, 'success');
+    }
+
     async function replaceAll() {
-        if (ui.scope === 'json') return notify('完整消息 JSON 仅用于查找，不能直接替换', 'warning');
         if (!ui.query.trim()) return notify('请输入查找内容', 'warning');
         if (!results.length) return notify('没有可替换的匹配结果', 'info');
         if (lastSearchKey !== searchKey()) return notify('查找条件已变化，请重新查找', 'warning');
+        if (ui.scope === 'json') return replaceJsonText();
         const confirmed = await requestDialog({
             title: '确认整体替换',
             message: `确定替换${searchTagName() ? ' <' + searchTagName() + '> 标签内' : '当前范围内'}的全部匹配吗？修改先暂存，点击“保存修改”才写入聊天。`,
@@ -483,8 +604,8 @@ export function createSearchExportModule(deps) {
         for (const entry of entries) {
             if (entry.chatKey !== key) return notify('当前聊天已经切换。为避免写错文件，本次暂存没有保存', 'error');
             if (!chat[entry.rawIndex] || chat[entry.rawIndex] !== entry.message) return notify(`楼层索引 ${entry.rawIndex} 已变化，请重新暂存修改`, 'error');
-            if (actualFieldValue(entry.message, entry.field) !== entry.before) {
-                return notify(`有楼层在暂存后发生了变化。为避免覆盖新内容，本次没有保存，请重新查找`, 'error');
+            if (!replyMatches(entry, entry.message) || actualFieldValue(entry.message, entry.field) !== entry.before) {
+                return notify(`楼层 #${messageId(entry.message, entry.rawIndex)} 在暂存后发生了变化。为避免覆盖新内容，本次没有保存，请重新查找`, 'error');
             }
         }
         searchSaveState = { saving: true, phase: '正在把暂存稿写入聊天内存…', startedAt: Date.now() };
@@ -493,10 +614,7 @@ export function createSearchExportModule(deps) {
         const metadata = getContext().chatMetadata;
         const previousTainted = metadata?.tainted;
         try {
-            entries.forEach((entry) => {
-                const message = chat[entry.rawIndex];
-                writeChatField(message, entry.field, entry.after);
-            });
+            for (const entry of entries) writeChatField(entry, entry.after);
             if (metadata && typeof metadata === 'object') metadata.tainted = true;
             searchSaveState.phase = '正在一次保存整个聊天文件…';
             updateSearchSaveStatus();
@@ -865,8 +983,9 @@ export function createSearchExportModule(deps) {
         return results.slice(start, resultLimit).map((result, offset) => {
             const index = start + offset;
             const preview = previewFor(result.scanned.slice(result.lo, result.hi), result.start - result.lo, result.match.length);
+            const fieldLabel = result.field === null ? '只读' : result.field === 'mes' ? '正文' : `备用回复 ${result.field + 1}`;
             return `<button type="button" class="ctb-result-row${index === currentResultIndex ? ' is-active' : ''}" data-action="jump-result" data-result-index="${index}">
-                    <span class="ctb-result-meta"><span>${escapeHTML(result.name)}</span><span>#${escapeHTML(result.id)}${result.occurrence > 1 ? ` · 第 ${result.occurrence} 处` : ''}</span></span>
+                    <span class="ctb-result-meta"><span>${escapeHTML(result.name)}${ui.scope === 'json' ? ' · ' + fieldLabel : ''}</span><span>#${escapeHTML(result.id)}${result.occurrence > 1 ? ` · 第 ${result.occurrence} 处` : ''}</span></span>
                     <span class="ctb-result-text"><span class="ctb-result-before">${escapeHTML(preview.before)}</span><mark>${escapeHTML(preview.match || '∅')}</mark><span class="ctb-result-after">${escapeHTML(preview.after)}</span></span>
                 </button>`;
         }).join('');
@@ -896,7 +1015,7 @@ export function createSearchExportModule(deps) {
                 <div class="ctb-results-title">${results.length >= MAX_RESULTS ? '仅显示前' : '找到'} ${results.length} 条结果（点击跳转）</div>
                 ${renderResultRows(0)}
             </div>` : lastSearchKey && lastSearchKey === searchKey() ? '<div class="ctb-results ctb-results-empty">没有找到匹配内容。</div>' : '';
-        const canReplace = ui.scope === 'mes';
+        const body = ui.scope === 'mes';
         const cleanup = ui.scope === 'cleanup';
         const disabled = searchSaveState.saving ? ' disabled' : '';
         return `
@@ -918,30 +1037,30 @@ export function createSearchExportModule(deps) {
                     <button type="button" class="ctb-scope${ui.scope === 'json' ? ' is-active' : ''}" data-action="set-scope" data-scope="json" aria-pressed="${ui.scope === 'json'}">消息 JSON</button>
                     <button type="button" class="ctb-scope${cleanup ? ' is-active' : ''}" data-action="set-scope" data-scope="cleanup" aria-pressed="${cleanup}">清理标签</button>
                     ${cleanup ? `<button type="button" class="ctb-text-action ctb-clean-blanks" data-action="scan-clean-tags" aria-expanded="${!!ui.cleanupOptions}"${disabled}>${ui.cleanupOptions ? '完成' : '扫描标签'}</button>` : ''}
-                    ${canReplace ? `<button type="button" class="ctb-text-action ctb-clean-blanks" data-action="remove-extra-blank-lines"${disabled} title="把正文中的三个及以上连续换行压缩成两个换行；修改只暂存，需另行保存">合并空行</button>
+                    ${body ? `<button type="button" class="ctb-text-action ctb-clean-blanks" data-action="remove-extra-blank-lines"${disabled} title="把正文中的三个及以上连续换行压缩成两个换行；修改只暂存，需另行保存">合并空行</button>
                     <button type="button" class="ctb-text-action" data-action="sync-current-user"${disabled}>更新用户</button>` : ''}
                 </div>
                 ${cleanup ? renderCleanup(disabled) : `<div class="ctb-inline ctb-search-row">
                     <input class="ctb-input" id="ctb-query" placeholder="输入要查找的内容…" value="${escapeHTML(ui.query)}">
                     <label class="ctb-check"><input id="ctb-regex" type="checkbox"${ui.regex ? ' checked' : ''}> 正则</label>
-                    ${canReplace ? `<label class="ctb-check"><input id="ctb-search-tag-enabled" type="checkbox"${ui.tagEnabled ? ' checked' : ''}> 限定标签</label>` : ''}
+                    ${body ? `<label class="ctb-check"><input id="ctb-search-tag-enabled" type="checkbox"${ui.tagEnabled ? ' checked' : ''}> 限定标签</label>` : ''}
                     <button type="button" class="ctb-button ctb-primary" data-action="find"><i class="fa-solid fa-magnifying-glass"></i> 查找</button>
                 </div>`}
-                ${canReplace && ui.tagEnabled ? `<label class="ctb-search-tag"><span>标签名</span><input class="ctb-input" id="ctb-search-tag" placeholder="例如 content" value="${escapeXml(ui.searchTag)}"></label>` : ''}
+                ${body && ui.tagEnabled ? `<label class="ctb-search-tag"><span>标签名</span><input class="ctb-input" id="ctb-search-tag" placeholder="例如 content" value="${escapeXml(ui.searchTag)}"></label>` : ''}
                 ${results.length ? `<div class="ctb-inline ctb-nav-row">
                     <button type="button" class="ctb-icon-button" data-action="previous-result" title="上一条" aria-label="上一条"><i class="fa-solid fa-arrow-up"></i></button>
                     <button type="button" class="ctb-icon-button" data-action="next-result" title="下一条" aria-label="下一条"><i class="fa-solid fa-arrow-down"></i></button>
                     <span class="ctb-result-counter">${currentResultIndex + 1} / ${results.length}</span>
                 </div>` : ''}
-                ${canReplace || cleanup ? `<div class="ctb-inline ctb-replace-row">
+                <div class="ctb-inline ctb-replace-row">
                     ${cleanup ? `<button type="button" class="ctb-button ctb-primary" data-action="preview-cleanup"${disabled}>预览清理</button>` : `<input class="ctb-input" id="ctb-replacement" placeholder="替换为（可以留空）" value="${escapeHTML(ui.replacement)}"${disabled}>
                     <button type="button" class="ctb-button" data-action="replace-current"${disabled}>替换当前</button>
                     <button type="button" class="ctb-button ctb-danger" data-action="replace-all"${disabled}>整体替换</button>`}
-                    ${canReplace || pendingCount ? `<button type="button" class="ctb-button ctb-save" data-action="save-search-changes"${pendingCount ? disabled : ' disabled'}>${searchSaveState.saving ? '正在保存…' : `保存修改${pendingCount ? ` (${pendingCount})` : ''}`}</button>` : ''}
-                </div>` : ''}
+                    ${!cleanup || pendingCount ? `<button type="button" class="ctb-button ctb-save" data-action="save-search-changes"${pendingCount ? disabled : ' disabled'}>${searchSaveState.saving ? '正在保存…' : `保存修改${pendingCount ? ` (${pendingCount})` : ''}`}</button>` : ''}
+                </div>
                 ${searchSaveState.saving ? '<div class="ctb-save-progress"><span class="ctb-save-spinner"></span><span id="ctb-save-status">正在保存，请勿刷新页面。</span></div>'
-                    : pendingCount && !cleanup ? `<div class="ctb-staged-note">已暂存 ${pendingCount} 条消息，${canReplace ? '关闭工具箱会丢弃未保存的修改' : '请切回正文保存'}。</div>` : ''}
-                ${ui.scope !== 'json' && lastUndo ? `<div class="ctb-undo-row"><span>可撤销：${escapeHTML(lastUndo.label)}</span><button type="button" class="ctb-button" data-action="undo">撤销上次</button></div>` : ''}
+                    : pendingCount && !cleanup ? `<div class="ctb-staged-note">已暂存 ${pendingCount} 条消息，关闭工具箱会丢弃未保存的修改。</div>` : ''}
+                ${lastUndo ? `<div class="ctb-undo-row"><span>可撤销：${escapeHTML(lastUndo.label)}</span><button type="button" class="ctb-button" data-action="undo">撤销上次</button></div>` : ''}
             </section>
             ${list}`;
     }
@@ -1090,6 +1209,7 @@ export function createSearchExportModule(deps) {
         handleKeydown,
         handleScroll,
         rememberUndo,
+        matchesSavedField,
         isSaving: () => searchSaveState.saving,
         onPanelClosed,
         destroy: stopSearchSaveClock,

@@ -26,7 +26,7 @@
 #chat-toolbox-root .ctb-scope-row .ctb-scope{color:#475569;}
 #chat-toolbox-root .ctb-scope-row .ctb-scope.is-active{color:var(--ctb-accent-ink);box-shadow:inset 0 -2px var(--ctb-accent);font-weight:700;}
 #chat-toolbox-root .ctb-clean-blanks{margin-left:auto;}
-#chat-toolbox-root .ctb-cleanup{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:3px 0 7px;border-bottom:1px solid #dbe3ed;}
+#chat-toolbox-root .ctb-cleanup{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;padding:3px 0 7px;border-bottom:1px solid #dbe3ed;}
 #chat-toolbox-root .ctb-cleanup .ctb-input{flex:1 0 108px;font-size:12px;}
 #chat-toolbox-root .ctb-chosen-tags{display:contents;}
 #chat-toolbox-root .ctb-clean-tag{display:inline-flex;align-items:center;gap:7px;max-width:100%;min-height:26px;border:0;border-radius:4px;padding:2px 7px 2px 9px;background:var(--ctb-accent-soft);color:var(--ctb-accent-ink);font:12px var(--mainFontFamily,Arial,sans-serif);cursor:pointer;}
@@ -41,7 +41,7 @@
 #chat-toolbox-root .ctb-search-row .ctb-input{flex:1;} #chat-toolbox-root .ctb-check{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;color:#686b71;font-size:12px;} #chat-toolbox-root input[type="checkbox"]{accent-color:var(--ctb-accent);width:15px;height:15px;margin:0;}
 #chat-toolbox-root .ctb-nav-row{margin-top:6px;} #chat-toolbox-root .ctb-result-counter{min-width:54px;text-align:center;color:#666a70;} #chat-toolbox-root .ctb-replace-row{margin-top:7px;} #chat-toolbox-root .ctb-replace-row .ctb-input{flex:1;}
 #chat-toolbox-root .ctb-readonly-note{margin-top:7px;padding:7px 8px;border-left:3px solid #a9adb2;background:#e7e8eb;color:#475569;font-size:12px;} #chat-toolbox-root .ctb-readonly-note i{margin-right:4px;}
-#chat-toolbox-root .ctb-undo-row{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:7px;padding:5px 7px;border-top:1px solid #d9dadd;color:#6b6e73;font-size:11px;}
+#chat-toolbox-root .ctb-undo-row{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:7px;padding:5px 0;border-top:1px solid #d9dadd;color:#6b6e73;font-size:11px;}
 #chat-toolbox-root .ctb-results{max-height:285px;overflow:auto;border:1px solid #ced1d5;border-radius:4px;background:#efeff2;} #chat-toolbox-root .ctb-results::-webkit-scrollbar{width:8px;} #chat-toolbox-root .ctb-results::-webkit-scrollbar-thumb{background:#b4b7bc;border-radius:3px;} #chat-toolbox-root .ctb-results-title{position:sticky;top:0;z-index:1;padding:6px 9px;border-bottom:1px solid #d3d5d9;background:#e2e2e7;color:#777a80;text-align:center;font-size:11px;}
 #chat-toolbox-root .ctb-results-empty{margin-top:8px;padding:8px 0;border:0;background:transparent;color:#64748b;text-align:center;} #chat-toolbox-root .ctb-result-row{display:block;width:100%;border:0;border-bottom:1px solid #d5d7db;border-radius:0;background:transparent;padding:6px 11px;color:#46494e;text-align:left;cursor:pointer;font:12px var(--mainFontFamily,Arial,sans-serif);scroll-margin-top:30px;} #chat-toolbox-root .ctb-result-row:last-child{border-bottom:0;} #chat-toolbox-root .ctb-result-row:hover{background:#e3e7e4;} #chat-toolbox-root .ctb-result-row.is-active{background:#dfe8e2;} #chat-toolbox-root .ctb-result-meta{display:flex;justify-content:space-between;gap:8px;color:#777a80;font-size:11px;} #chat-toolbox-root .ctb-result-text{display:flex;align-items:baseline;min-width:0;overflow:hidden;margin-top:2px;white-space:nowrap;font-size:12px;} #chat-toolbox-root .ctb-result-before{max-width:34%;overflow:hidden;direction:rtl;text-align:right;text-overflow:ellipsis;white-space:nowrap;} #chat-toolbox-root .ctb-result-text mark{flex:0 0 auto;} #chat-toolbox-root .ctb-result-after{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} #chat-toolbox-root mark{padding:0;background:transparent;color:#c1504f;font-weight:700;}
 #chat-toolbox-root .ctb-option-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 10px;margin-top:8px;} #chat-toolbox-root .ctb-export-actions{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:12px;} #chat-toolbox-root .ctb-export-actions .ctb-button{height:39px;color:#fff!important;font-size:13px;font-weight:700;}
@@ -77,7 +77,9 @@
 #chat-toolbox-root .ctb-param-row{display:flex;align-items:center;gap:8px;margin:0;min-height:34px;min-width:0;font-size:12px;}
 #chat-toolbox-root .ctb-param-row>strong{display:inline-flex;gap:5px;align-items:center;flex:0 0 50px;color:#334155;font-size:12px;white-space:nowrap;}
 #chat-toolbox-root .ctb-param-row>label{white-space:nowrap;margin:0;color:#334155;}
-#chat-toolbox-root .ctb-param-row>.ctb-input{flex:1;min-width:0;padding-inline:4px;font-size:12px;}
+#chat-toolbox-root .ctb-param-row>.ctb-input{flex:1;min-width:0;font-size:12px;}
+#chat-toolbox-root .ctb-param-row>strong~.ctb-input{padding-inline:4px;}
+#chat-toolbox-root :is(.ctb-param-row,.ctb-cleanup)>.ctb-text-action:only-of-type{flex:0 0 58px;text-align:right;}
 #chat-toolbox-root .ctb-param-row+.ctb-param-row{border-top:1px solid #e2e8f0;}
 #chat-toolbox-root .ctb-post-scope #ctb-post-edit-floor{max-width:105px;}
 #chat-toolbox-root .ctb-preset-row{margin-bottom:5px;}
@@ -313,9 +315,7 @@
 #chat-toolbox-root .ctb-manager-fields .ctb-mini-field:last-child{flex:0 1 auto;}
 #chat-toolbox-root .ctb-manager-fields .ctb-mini-field .ctb-input{width:calc(7ch + 8px);height:26px;padding:2px 3px;font-size:11px;font-variant-numeric:tabular-nums;}
 #chat-toolbox-root .ctb-card .ctb-input:is(select,.ctb-value,.ctb-mini-field input):not(:focus){background-color:transparent;border-color:transparent;box-shadow:none;color:var(--ctb-accent-ink);}
-#chat-toolbox-root select.ctb-input{cursor:pointer;}
-#chat-toolbox-root :is(.ctb-param-row,.ctb-preset-entry-editor) select.ctb-input{padding-inline-start:0;}
-#chat-toolbox-root .ctb-preset-entry-editor .ctb-value{padding-inline-start:4px;}
+#chat-toolbox-root select.ctb-input{cursor:pointer;border:1px solid transparent!important;margin:0!important;}
 #chat-toolbox-root .ctb-value::placeholder{color:#64748b;opacity:1;}
 #chat-toolbox-root .ctb-manager-fields .ctb-mini-field select.ctb-input{width:auto;field-sizing:content;}
 #chat-toolbox-root :is(.ctb-param-row,.ctb-manager-fields) input[type=number]{appearance:textfield;text-align:start;}
