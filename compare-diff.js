@@ -17,12 +17,14 @@ function lcsMatches(left, right) {
     const rows = left.length + 1;
     const columns = right.length + 1;
     if (!left.length || !right.length || rows * columns > 180000) return prefix.concat(suffix);
-    const table = Array.from({ length: rows }, () => new Uint16Array(columns));
+    const table = new Uint16Array(rows * columns);
     for (let i = left.length - 1; i >= 0; i -= 1) {
+        const row = i * columns;
         for (let j = right.length - 1; j >= 0; j -= 1) {
-            table[i][j] = left[i] === right[j]
-                ? table[i + 1][j + 1] + 1
-                : Math.max(table[i + 1][j], table[i][j + 1]);
+            const cell = row + j;
+            table[cell] = left[i] === right[j]
+                ? table[cell + columns + 1] + 1
+                : Math.max(table[cell + columns], table[cell + 1]);
         }
     }
     const matches = prefix;
@@ -33,7 +35,7 @@ function lcsMatches(left, right) {
             matches.push([i + start, j + start]);
             i += 1;
             j += 1;
-        } else if (table[i + 1][j] >= table[i][j + 1]) {
+        } else if (table[(i + 1) * columns + j] >= table[i * columns + j + 1]) {
             i += 1;
         } else {
             j += 1;
@@ -58,9 +60,12 @@ function marked(value, different, escapeHTML) {
     return different ? `<mark class="ctb-compare-difference">${text || '&nbsp;'}</mark>` : text;
 }
 
+export function editorText(value) {
+    return String(value ?? '').replace(/\r\n?/g, '\n');
+}
+
 export function normalizeComparableText(value) {
-    return String(value ?? '')
-        .replace(/\r\n?/g, '\n')
+    return editorText(value)
         .split('\n')
         .map((line) => line.replace(/[ \t]+$/g, ''))
         .join('\n')
@@ -93,7 +98,7 @@ function renderSentencePair(leftLine, rightLine, escapeHTML) {
  */
 export function renderTextDifference(leftValue, rightValue, escapeHTML, align = true) {
     // 输入框的高亮层必须保留实际换行，不能为了左右对齐补行。
-    const lines = value => (align ? normalizeComparableText(value) : value.replace(/\r\n?/g, '\n')).split('\n');
+    const lines = value => (align ? normalizeComparableText(value) : editorText(value)).split('\n');
     const left = lines(leftValue);
     const right = lines(rightValue);
     const matches = lcsMatches(left, right);
@@ -224,12 +229,13 @@ export function bindTextComparison(root, getOriginal, escapeHTML, count) {
         for (const node of [old.parentElement, restore, box.querySelector('.ctb-edit-caption')]) node.hidden = !toggle.checked;
         box.classList.toggle('is-comparing', toggle.checked);
         if (!toggle.checked) {
+            area.removeEventListener('compositionend', area.oninput);
             area.oninput = area.onscroll = restore.onclick = null;
             old.replaceChildren();
             mirror.replaceChildren();
             return;
         }
-        const original = String(getOriginal() ?? '').replace(/\r\n?/g, '\n');
+        const original = editorText(getOriginal());
         let timer;
         const sync = () => { mirror.scrollTop = area.scrollTop; };
         function paint() {
@@ -258,6 +264,7 @@ export function bindTextComparison(root, getOriginal, escapeHTML, count) {
             mirror.style.visibility = 'hidden';
             if (!event.isComposing) timer = setTimeout(paint, 250);
         };
+        area.addEventListener('compositionend', area.oninput);
         paint();
         box.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });

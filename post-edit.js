@@ -1,8 +1,10 @@
+import { messageTagName, pairedTags } from './message-tags.js';
+
 export function createPostEditModule(deps) {
     const {
         host, aiRequestTimeoutSec, getSettings, getContext, getChat, deepClone,
         messageId, messageText, setMessageText, isAssistantMessage,
-        escapeRegex, normalizeBlankLines, saveChat, verifySavedEntries,
+        normalizeBlankLines, saveChat, verifySavedEntries,
         refreshVisibleMessage, emitMessageEdited, emitMessageUpdated,
         rememberUndo, saveSettings, scheduleSettingsSave, flushSettingsSave,
         notify, renderPanel, escapeHTML, requestDialog, defaultPostEditSystemPrompt,
@@ -40,20 +42,12 @@ export function createPostEditModule(deps) {
     }
 
     function postEditTagMatch(text, rawTag) {
-        const tag = String(rawTag || '').trim().replace(/^<|>$/g, '');
-        if (!tag) return { tag, innerStart: 0, innerEnd: text.length, content: text };
-        if (!/^[A-Za-z][\w.-]*$/.test(tag)) throw new Error('正文标签名无效，请填写 content 这类单独标签名');
-        const regex = new RegExp(`<${escapeRegex(tag)}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escapeRegex(tag)}\\s*>`, 'i');
-        const match = regex.exec(String(text ?? ''));
-        if (!match) return null;
-        const openingLength = match[0].indexOf('>') + 1;
-        const innerStart = match.index + openingLength;
-        return {
-            tag,
-            innerStart,
-            innerEnd: innerStart + match[1].length,
-            content: match[1],
-        };
+        if (!String(rawTag ?? '').trim()) return { tag: '', innerStart: 0, innerEnd: text.length, content: text };
+        const tag = messageTagName(rawTag);
+        if (!tag) throw new Error('请填写单个正文标签名，例如 content 或 正文');
+        const pair = pairedTags(text, new Set([tag.toLowerCase()]))[0];
+        if (!pair) return null;
+        return { tag, innerStart: pair.start, innerEnd: pair.end, content: text.slice(pair.start, pair.end) };
     }
 
     function preparePostEditFloor({ silent = false } = {}) {
@@ -403,8 +397,7 @@ export function createPostEditModule(deps) {
     }
 
     function resolvePostEditParagraph(item, index, records, byText) {
-        const id = typeof item === 'string' ? index + 1
-            : item?.id ?? item?.paragraph_id ?? item?.paragraphId ?? item?.paragraph ?? item?.index ?? item?.paragraph_number;
+        const id = item?.id ?? item?.paragraph_id ?? item?.paragraphId ?? item?.paragraph ?? item?.index ?? item?.paragraph_number;
         const number = String(id ?? '').trim().match(/^P?(\d+)$/i);
         const candidate = number && records[Number(number[1]) - 1];
         const original = postEditComparableText(item?.original ?? item?.before ?? item?.source);
@@ -457,28 +450,40 @@ export function createPostEditModule(deps) {
 
     function parsePostEditResult(value, originalContent) {
         const records = postEditParagraphRecords(originalContent);
-        const originalParagraphs = records.map((record) => record.text);
         const parsed = parseLooseJson(value);
         const rawItems = Array.isArray(parsed)
             ? parsed
             : Array.isArray(parsed?.paragraphs)
             ? parsed.paragraphs
             : Array.isArray(parsed?.changes) ? parsed.changes : null;
+        if (!rawItems) {
+            const full = parsed?.full_text ?? parsed?.fullText ?? parsed?.revised_text ?? parsed?.revisedText;
+            if (typeof full !== 'string' || !full.trim()) throw new Error('未收到有效的段落修改 JSON');
+            const paragraphs = postEditParagraphs(cleanPostEditOutput(full));
+            if (paragraphs.length !== records.length) throw new Error(`模型返回了 ${paragraphs.length} 段，但原正文有 ${records.length} 段`);
+            return paragraphs.map((replacement, i) => ({
+                ...records[i], original: records[i].text, replacement,
+                reason: '模型未返回逐段原因；请人工核对。', decision: 'pending',
+            })).filter(item => item.original !== item.replacement);
+        }
         const byText = new Map();
-        for (const record of records) {
-            const key = postEditComparableText(record.text);
-            byText.set(key, byText.has(key) ? null : record);
+        if (rawItems.some(item => item?.original || item?.before || item?.source)) {
+            for (const record of records) {
+                const key = postEditComparableText(record.text);
+                byText.set(key, byText.has(key) ? null : record);
+            }
         }
         const reviewsByParagraph = new Map();
-        for (const [index, item] of (rawItems || []).entries()) {
+        for (const [index, item] of rawItems.entries()) {
+            const revised = item?.revised ?? item?.replacement ?? item?.after;
             const record = resolvePostEditParagraph(item, index, records, byText);
-            if (!record) continue;
-            const paragraph = record.paragraph;
-            const original = record.text;
-            const replacement = cleanPostEditOutput(typeof item === 'string'
-                ? item
-                : item?.revised ?? item?.replacement ?? item?.after ?? '');
-            if (!replacement || replacement === original) continue;
+            if (!record || typeof revised !== 'string' || !revised.trim()) {
+                throw new Error(`第 ${index + 1} 项缺少有效段落编号或修改正文`);
+            }
+            const { paragraph, text: original } = record;
+            const replacement = cleanPostEditOutput(revised);
+            if (!replacement) throw new Error(`${record.id} 的修改正文为空`);
+            if (replacement === original) continue;
             const review = {
                 id: record.id,
                 paragraph,
@@ -493,21 +498,7 @@ export function createPostEditModule(deps) {
             }
             reviewsByParagraph.set(paragraph, review);
         }
-        if (reviewsByParagraph.size || rawItems?.length) {
-            return [...reviewsByParagraph.values()].sort((a, b) => a.paragraph - b.paragraph);
-        }
-        const fullText = parsed == null ? value : typeof parsed === 'string' ? parsed
-            : parsed.full_text ?? parsed.fullText ?? parsed.revised_text ?? parsed.revisedText;
-        if (!fullText) return [];
-        const paragraphs = postEditParagraphs(cleanPostEditOutput(fullText));
-        if (paragraphs.length !== records.length) throw new Error(`模型返回了 ${paragraphs.length} 段，但原正文有 ${records.length} 段`);
-        return paragraphs.map((replacement, index) => ({
-            paragraph: index + 1,
-            original: originalParagraphs[index],
-            reason: '模型未返回逐段原因；请人工核对。',
-            replacement,
-            decision: 'pending',
-        })).filter(item => item.original !== item.replacement);
+        return [...reviewsByParagraph.values()].sort((a, b) => a.paragraph - b.paragraph);
     }
 
     function buildPostEditRequest() {
@@ -518,7 +509,7 @@ export function createPostEditModule(deps) {
             { role: 'system', content: String(typeof config.systemPrompt === 'string' ? config.systemPrompt : defaultPostEditSystemPrompt()).trim() },
             {
                 role: 'user',
-                content: `【修改规则】\n${String(config.rules || '').trim()}\n\n【正文段落】\n下面每段都有不可更改的稳定 ID。只修改段内词句，不得合并、拆分、调换或重新编号。\n${JSON.stringify({ paragraphs: paragraphPayload }, null, 2)}\n\n【返回要求】\n只输出一个合法 JSON 对象，不要 Markdown、解释或代码围栏。只返回确实修改的段落；每项必须原样复制对应 id 和 original。字符串中的换行必须使用 \\n。\n{"paragraphs":[{"id":"P0001","original":"原段落","reason":"修改原因","revised":"修改后的完整段落"}]}`,
+                content: `【修改规则】\n${String(config.rules || '').trim()}\n\n【正文段落】\n下面每段都有不可更改的稳定 ID。只修改段内词句，不得合并、拆分、调换或重新编号。\n${JSON.stringify({ paragraphs: paragraphPayload })}\n\n【返回要求】\n只输出一个合法 JSON 对象，不要 Markdown、解释或代码围栏。只返回确实修改的段落；每项使用原段落 id，简述修改原因，revised 填写该段完整修改稿。无需修改时返回 {"paragraphs":[]}。字符串中的换行必须使用 \\n。\n{"paragraphs":[{"id":"P0001","reason":"修改原因","revised":"修改后的完整段落"}]}`,
             },
         ];
     }
@@ -610,7 +601,7 @@ export function createPostEditModule(deps) {
             if (!draftIsCurrent(draft)) return notify('聊天或楼层已变化，本次返回未应用', 'warning');
             postEditReview = parsePostEditResult(output, draft.originalContent);
             postEditReviewEditingIndex = -1;
-            if (!postEditReview.length) throw new Error('没有得到可审核的逐段修改，请检查 system 提示词或模型返回格式');
+            if (!postEditReview.length) return notify('当前正文无需修改', 'success');
             notify(`API 修改完成，共 ${postEditReview.length} 段待审核`, 'success');
         } catch (error) {
             console.error('[聊天工具箱] 词句修改失败', error);
@@ -731,7 +722,7 @@ export function createPostEditModule(deps) {
         const config = getSettings().postEdit;
         const draft = postEditDraft;
         const acceptedCount = postEditReview.filter((item) => item.decision === 'accept').length;
-        const changedParagraphs = new Map(postEditReview.map(item => [item.paragraph, item.replacement]));
+        const changedParagraphs = new Map(postEditReview.filter(item => item.decision !== 'reject').map(item => [item.paragraph, item.replacement]));
         const paragraphs = draft ? postEditParagraphs(draft.originalContent) : [];
         const presetOptions = [`<option value="">选择规则预设…</option>`].concat((config.presets || []).map((preset) => `<option value="${escapeHTML(preset.id)}"${config.selectedPresetId === preset.id ? ' selected' : ''}>${escapeHTML(preset.name)}</option>`)).join('');
         const reviewList = postEditReview.length ? `<section class="ctb-section">
@@ -787,7 +778,7 @@ export function createPostEditModule(deps) {
             ${draft ? `<section class="ctb-section ctb-post-preview">
                 <div class="ctb-section-title">楼层 #${escapeHTML(draft.floor)} · 修改预览</div>
                 <div class="ctb-post-column"><div class="ctb-post-label">原正文</div><pre class="ctb-post-text" data-ctb-scroll-key="post-edit-original">${renderPostEditParagraphPreview(paragraphs, changedParagraphs)}</pre></div>
-                <div class="ctb-post-column"><div class="ctb-post-label">完整修改后</div><pre class="ctb-post-text" data-ctb-scroll-key="post-edit-revised">${changedParagraphs.size ? renderPostEditParagraphPreview(paragraphs, changedParagraphs, true) : '点击“调用 API 修改”后显示结果。'}</pre></div>
+                <div class="ctb-post-column"><div class="ctb-post-label">完整修改后</div><pre class="ctb-post-text" data-ctb-scroll-key="post-edit-revised">${postEditReview.length ? renderPostEditParagraphPreview(paragraphs, changedParagraphs, true) : '点击“调用 API 修改”后显示结果。'}</pre></div>
             </section>` : ''}
             ${reviewList}`;
     }

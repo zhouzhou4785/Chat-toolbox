@@ -1,5 +1,5 @@
-import { createWorldbookBindings } from './worldbook-bindings.js';
-import { normalizeComparableText, renderTextDifference, renderTextEditor } from './compare-diff.js';
+import { createWorldbookBindings, worldInfoModule } from './worldbook-bindings.js';
+import { editorText, normalizeComparableText, renderTextDifference, renderTextEditor } from './compare-diff.js';
 
 function worldbookEntryIdentifier(entry, fallback = '') {
     const value = entry?.uid ?? entry?.id ?? fallback;
@@ -115,9 +115,7 @@ export function createWorldbookModule(deps) {
     let worldbookSearch = '';
     let worldbookVisibleLimit = 120;
     let worldbookSelected = new Set();
-    let worldbookEditingUid = '';
-    let worldbookDraft = null;
-    let worldbookDraftDirty = false;
+    let draftEntry = null;
     let worldbookBatchMode = false;
     let worldbookCopyTarget = '';
     let worldbookSimulation = null;
@@ -126,7 +124,6 @@ export function createWorldbookModule(deps) {
     let worldbookCompareTarget = '';
     let worldbookCompareDocument = null;
     let worldbookCompareEntries = [];
-    let worldbookCompareDraft = null;
     const worldbookPendingDocuments = new Map();
 
     const bindings = createWorldbookBindings({ ...deps, entryLabel: worldbookRecordLabel }, async name => {
@@ -298,10 +295,6 @@ export function createWorldbookModule(deps) {
         return String(raw.comment || raw.name || keys || `条目 ${record?.uid || ''}`);
     }
 
-    function worldbookWordCount(record) {
-        return countNonWhitespaceCharacters(record?.raw?.content);
-    }
-
     function worldbookRecordSearchText(record) {
         const raw = record?.raw || {};
         return [
@@ -387,20 +380,36 @@ export function createWorldbookModule(deps) {
         worldbookPendingDocuments.set(worldbookBook, { document: worldbookDocument, records: worldbookEntries });
     }
 
-    function markWorldbookDraftDirty() {
-        if (worldbookDraftDirty) return;
-        worldbookDraftDirty = true;
-        syncSaveStatus();
+    // 单书和对比编辑都只打开一个条目。基准是当前暂存的记录，不是磁盘原文。
+    function openEntry(record, side) {
+        draftEntry = { record, side, raw: { ...record.raw } };
+    }
+
+    function draftChanged() {
+        if (!draftEntry) return false;
+        const { raw, record } = draftEntry;
+        const base = record.raw;
+        if (raw.content !== base.content && editorText(raw.content) !== editorText(base.content)) return true;
+        if ((raw.comment ?? '') !== (base.comment ?? '')) return true;
+        for (const [key, fallback] of [['order', 100], ['depth', 4], ['position', 0], ['selectiveLogic', 0]]) {
+            if (Number(raw[key] ?? fallback) !== Number(base[key] ?? fallback)) return true;
+        }
+        for (const key of ['disable', 'constant', 'excludeRecursion', 'preventRecursion']) {
+            if (Boolean(raw[key]) !== Boolean(base[key])) return true;
+        }
+        return ['key', 'keysecondary'].some(key => raw[key] !== base[key]
+            && JSON.stringify(raw[key] ?? []) !== JSON.stringify(base[key] ?? []));
     }
 
     function syncSaveStatus() {
-        if (!getRoot()) return;
-        const draftStatus = getRoot().querySelector('[data-worldbook-draft-status]');
-        if (draftStatus && worldbookDraftDirty) draftStatus.textContent = '当前条目有未暂存修改';
-        const saveStatus = getRoot().querySelector('[data-worldbook-save-status]');
-        if (saveStatus) saveStatus.parentElement.hidden = false;
-        const save = getRoot().querySelector('[data-action="save-worldbook"]');
-        if (save) save.disabled = worldbookSaving;
+        const root = getRoot();
+        if (!root) return;
+        const dirty = draftChanged();
+        const draftStatus = root.querySelector('[data-worldbook-draft-status]');
+        if (draftStatus && Boolean(draftStatus.textContent) !== dirty) draftStatus.textContent = dirty ? '当前条目有未暂存修改' : '';
+        const bar = root.querySelector('#ctb-wb-save');
+        const hidden = !dirty && !worldbookPendingDocuments.size;
+        if (bar && bar.hidden !== hidden) bar.hidden = hidden;
     }
 
     function syncWorldbookSelectionUI() {
@@ -417,7 +426,29 @@ export function createWorldbookModule(deps) {
         if (copyToBook) copyToBook.disabled = worldbookSelected.size === 0 || !worldbookCopyTarget;
     }
 
-    async function loadWorldbookManager({ force = false, book = '', contextKey = currentWorldbookContextKey() } = {}) {
+    async function refreshWorldbook(right = false) {
+        const name = right ? worldbookCompareTarget : worldbookBook;
+        const pending = worldbookPendingDocuments.has(name) || (draftChanged() && (draftEntry.side === 'right') === right);
+        if (pending && !await requestDialog({
+            title: '刷新世界书', message: `重新读取“${name}”并放弃这本书未保存的修改？`,
+            confirmLabel: '放弃并刷新', danger: true,
+        })) return;
+        if (right) return loadWorldbookCompareTarget(name, pending);
+        return loadWorldbookManager({ force: true, book: name, discard: pending });
+    }
+
+    async function readBook(name, fresh, discard) {
+        const pending = worldbookPendingDocuments.get(name);
+        if (pending && !discard) return pending;
+        const document = discard ? await stProxyJson('/api/worldinfo/get', { name })
+            : await (fresh ? loadFreshWorldInfoDocument : loadWorldInfoDocument)(name);
+        if (!document?.entries) throw new Error(`未读取到“${name}”的条目`);
+        const records = worldbookRecords(document);
+        if (discard) worldbookPendingDocuments.delete(name);
+        return { document, records };
+    }
+
+    async function loadWorldbookManager({ force = false, book = '', discard = false, contextKey = currentWorldbookContextKey() } = {}) {
         if (worldbookLoading || worldbookSaving || worldbookCompareLoading) return;
         stageWorldbookDraft();
         worldbookSimulation = null;
@@ -425,25 +456,24 @@ export function createWorldbookModule(deps) {
         worldbookLoading = true;
         renderPanel();
         try {
-            if (force || !worldbookBooks.length) worldbookBooks = await getWorldBookNames(force);
+            let books = force || !worldbookBooks.length ? await getWorldBookNames(force) : worldbookBooks;
             const boundBook = currentCharacterWorldBookName();
-            if (boundBook && !worldbookBooks.includes(boundBook)) {
+            if (!force && boundBook && !books.includes(boundBook)) {
                 const refreshed = await getWorldBookNames(true);
-                if (refreshed.length) worldbookBooks = refreshed;
+                if (refreshed.length) books = refreshed;
             }
+            if (discard && !books.includes(book)) throw new Error(`“${book}”已不在列表中，未丢弃修改`);
             const contextChanged = contextKey !== worldbookLoadedContextKey;
             const preferred = String(book || (!contextChanged ? worldbookBook : '') || boundBook || '');
-            worldbookBook = worldbookBooks.includes(preferred) ? preferred : (worldbookBooks[0] || '');
-            const pending = worldbookPendingDocuments.get(worldbookBook);
-            worldbookDocument = pending?.document ?? (worldbookBook
-                ? await (force ? loadFreshWorldInfoDocument : loadWorldInfoDocument)(worldbookBook)
-                : null);
-            worldbookEntries = pending?.records ?? worldbookRecords(worldbookDocument);
+            const nextBook = books.includes(preferred) ? preferred : (books[0] || '');
+            const loaded = nextBook && await readBook(nextBook, force, discard);
+            worldbookBooks = books;
+            worldbookBook = nextBook;
+            worldbookDocument = loaded?.document ?? null;
+            worldbookEntries = loaded?.records ?? [];
             worldbookSelected = new Set();
             worldbookVisibleLimit = 120;
-            worldbookEditingUid = '';
-            worldbookDraft = null;
-            worldbookDraftDirty = false;
+            draftEntry = null;
             worldbookBatchMode = false;
             worldbookCopyTarget = worldbookBooks.find((name) => name !== worldbookBook) || '';
             worldbookCompareOpen = false;
@@ -451,14 +481,8 @@ export function createWorldbookModule(deps) {
             worldbookCompareTarget = worldbookBooks.find((name) => name !== worldbookBook) || '';
             worldbookCompareDocument = null;
             worldbookCompareEntries = [];
-            worldbookCompareDraft = null;
             worldbookSimulation = null;
         } catch (error) {
-            worldbookDocument = null;
-            worldbookEntries = [];
-            worldbookEditingUid = '';
-            worldbookDraft = null;
-            worldbookDraftDirty = false;
             notify(`读取世界书失败：${error.message}`, 'error');
         } finally {
             worldbookLoading = false;
@@ -469,54 +493,35 @@ export function createWorldbookModule(deps) {
     }
 
     function stageWorldbookDraft() {
-        if (worldbookDraftDirty) applyWorldbookDraft({ quiet: true });
-        stageCompareDraft();
+        if (!draftEntry) return false;
+        const { record, side, raw } = draftEntry;
+        const changed = draftChanged();
+        if (changed) stageEntry(record, raw, side);
+        if (side) draftEntry = null;
+        else if (changed) openEntry(record);
+        return changed;
     }
 
-    function editWorldbookEntry(uid) {
-        const record = worldbookEntries.find((item) => item.uid === String(uid));
-        if (!record) return;
-        stageWorldbookDraft();
-        worldbookEditingUid = record.uid;
-        worldbookDraft = deepClone(record.raw);
-        worldbookDraftDirty = false;
-        renderPanel();
+    function stageEntry(record, raw, side) {
+        record.raw = normalizeWorldbookDraft(record, raw);
+        if (side === 'right') {
+            worldbookPendingDocuments.set(worldbookCompareTarget, { document: worldbookCompareDocument, records: worldbookCompareEntries });
+        } else markWorldbookDirty();
     }
 
     function toggleWorldbookEntry(uid) {
-        const id = String(uid || '');
-        if (id && id === String(worldbookEditingUid)) {
-            stageWorldbookDraft();
-            worldbookEditingUid = '';
-            worldbookDraft = null;
-            worldbookDraftDirty = false;
-            renderPanel();
-            return;
-        }
-        editWorldbookEntry(id);
-    }
-
-    function discardWorldbookDraft() {
-        if (!worldbookEditingUid) return;
-        const record = worldbookEntries.find((item) => item.uid === String(worldbookEditingUid));
-        worldbookDraft = record ? deepClone(record.raw) : null;
-        worldbookDraftDirty = false;
+        const record = worldbookCompareRecord('left', uid);
+        if (!record) return;
+        stageWorldbookDraft();
+        if (draftEntry?.record === record) draftEntry = null;
+        else openEntry(record);
         renderPanel();
     }
 
-    function applyWorldbookDraft({ quiet = false } = {}) {
-        if (!worldbookDraftDirty || !worldbookDraft || !worldbookEditingUid) return false;
-        const record = worldbookEntries.find((item) => item.uid === String(worldbookEditingUid));
-        if (!record) return false;
-        record.raw = normalizeWorldbookDraft(record, worldbookDraft);
-        worldbookDraft = { ...record.raw };
-        worldbookDraftDirty = false;
-        markWorldbookDirty();
-        if (!quiet) {
-            renderPanel();
-            notify('条目修改已暂存，点击“现在保存”写入文件', 'success');
-        }
-        return true;
+    function discardWorldbookDraft() {
+        if (!draftEntry) return;
+        openEntry(draftEntry.record);
+        renderPanel();
     }
 
     function createWorldbookEntry() {
@@ -537,10 +542,9 @@ export function createWorldbookModule(deps) {
             .filter((record) => worldbookGroupKey(record) === worldbookGroupKey({ raw }))
             .reduce((max, record) => Math.max(max, Number(record.raw?.order) || 0), 0);
         raw.order = maxOrder + 1;
-        worldbookEntries.push({ uid: String(uid), raw, displayIndex });
-        worldbookEditingUid = String(uid);
-        worldbookDraft = deepClone(raw);
-        worldbookDraftDirty = false;
+        const record = { uid: String(uid), raw, displayIndex, savedContent: '' };
+        worldbookEntries.push(record);
+        openEntry(record);
         markWorldbookDirty();
         renderPanel();
     }
@@ -568,7 +572,7 @@ export function createWorldbookModule(deps) {
                 for (const record of pending.records) record.savedContent = data.entries[record.uid]?.content ?? '';
                 if (worldbookPendingDocuments.get(name) === pending) worldbookPendingDocuments.delete(name);
             }
-            if ((onlyBook ? worldbookPendingDocuments.has(onlyBook) : worldbookPendingDocuments.size) || worldbookDraftDirty) {
+            if ((onlyBook ? worldbookPendingDocuments.has(onlyBook) : worldbookPendingDocuments.size) || draftChanged()) {
                 notify('保存期间有新的修改，请再次保存。', 'info');
                 return false;
             }
@@ -613,9 +617,8 @@ export function createWorldbookModule(deps) {
         if (!confirmed) return;
         try {
             await stProxyJson('/api/worldinfo/delete', { name: book });
-            if (worldbookCompareDraft?.side === 'left') worldbookCompareDraft = null;
+            if (draftEntry?.side !== 'right') draftEntry = null;
             worldbookPendingDocuments.delete(book);
-            worldbookDraftDirty = false;
             worldbookBooks = [];
             await loadWorldbookManager({ force: true });
             notify(`世界书“${book}”已删除`, 'success');
@@ -661,26 +664,39 @@ export function createWorldbookModule(deps) {
             danger: true,
         });
         if (!confirmed) return;
-        if (worldbookDraftDirty && !ids.includes(String(worldbookEditingUid))) applyWorldbookDraft({ quiet: true });
+        if (worldbookSelected.has(draftEntry?.record.uid)) draftEntry = null;
+        else stageWorldbookDraft();
         worldbookEntries = worldbookEntries.filter((record) => !worldbookSelected.has(record.uid));
         normalizeWorldbookDisplayIndexes(worldbookEntries);
         worldbookSelected = new Set();
-        if (ids.includes(String(worldbookEditingUid))) {
-            worldbookEditingUid = '';
-            worldbookDraft = null;
-            worldbookDraftDirty = false;
-        }
         markWorldbookDirty();
         renderPanel();
         notify(`已暂存删除 ${ids.length} 个条目；关闭世界书管理时再统一保存`, 'success');
     }
 
-    function nextWorldbookUid(existing) {
-        const used = new Set([...existing].map((value) => Number(value)).filter((value) => Number.isSafeInteger(value) && value >= 0));
-        let uid = 0;
-        while (used.has(uid)) uid += 1;
-        existing.add(uid);
+    function nextWorldbookUid(existing, uid = 0) {
+        while (existing.has(uid)) uid++;
         return uid;
+    }
+
+    function appendCopies(selected, records, label) {
+        const used = new Set(records.map(worldbookUidNumber));
+        const names = new Set(records.map(worldbookRecordLabel));
+        const ids = new Set();
+        let displayIndex = records.reduce((max, record) => Math.max(max, record.displayIndex), -1) + 1;
+        let uid = 0;
+        for (const source of selected) {
+            uid = nextWorldbookUid(used, uid);
+            const base = source.raw.comment || source.raw.name || `条目 ${source.uid}`;
+            let name = `${base}（${label}）`;
+            for (let i = 2; names.has(name); i++) name = `${base}（${label} ${i}）`;
+            names.add(name);
+            const raw = Object.assign(deepClone(source.raw), { uid, comment: name, displayIndex });
+            records.push({ uid: String(uid), raw, displayIndex, savedContent: raw.content ?? '' });
+            ids.add(String(uid++));
+            displayIndex++;
+        }
+        return ids;
     }
 
     function copySelectedWorldbookEntries() {
@@ -688,23 +704,10 @@ export function createWorldbookModule(deps) {
         stageWorldbookDraft();
         const selected = currentWorldbookView().filter((record) => worldbookSelected.has(record.uid));
         if (!selected.length) return notify('请先勾选要复制的条目', 'warning');
-        const used = new Set(worldbookEntries.map((record) => worldbookUidNumber(record)));
-        const nextDisplayIndex = worldbookEntries.reduce((max, record) => Math.max(max, Number(record.displayIndex) || 0), -1) + 1;
-        const copiedIds = [];
-        selected.forEach((source, offset) => {
-            const raw = deepClone(source.raw);
-            const uid = nextWorldbookUid(used);
-            const originalName = String(raw.comment || raw.name || `条目 ${source.uid}`);
-            raw.uid = uid;
-            raw.comment = `${originalName}（副本）`;
-            raw.displayIndex = nextDisplayIndex + offset;
-            worldbookEntries.push({ uid: String(uid), raw, displayIndex: raw.displayIndex });
-            copiedIds.push(String(uid));
-        });
-        worldbookSelected = new Set(copiedIds);
+        worldbookSelected = appendCopies(selected, worldbookEntries, '副本');
         markWorldbookDirty();
         renderPanel();
-        notify(`已在当前世界书复制 ${copiedIds.length} 个条目；深度、优先级、位置等设置均已保留`, 'success');
+        notify(`已在当前世界书复制 ${selected.length} 个条目；深度、优先级、位置等设置均已保留`, 'success');
     }
 
     async function copySelectedWorldbookEntriesToBook() {
@@ -718,22 +721,7 @@ export function createWorldbookModule(deps) {
             const pending = worldbookPendingDocuments.get(target);
             const document = pending?.document ?? await loadFreshWorldInfoDocument(target);
             const records = pending ? pending.records.slice() : worldbookRecords(document);
-            const used = new Set(records.map((record) => worldbookUidNumber(record)));
-            let displayIndex = records.reduce((max, record) => Math.max(max, Number(record.displayIndex) || 0), -1) + 1;
-            const names = new Set(records.map((record) => worldbookRecordLabel(record)));
-            selected.forEach((source) => {
-                const raw = deepClone(source.raw);
-                const uid = nextWorldbookUid(used);
-                const originalName = String(raw.comment || raw.name || `条目 ${source.uid}`);
-                let name = `${originalName}（复制）`;
-                let suffix = 2;
-                while (names.has(name)) name = `${originalName}（复制 ${suffix++}）`;
-                names.add(name);
-                raw.uid = uid;
-                raw.comment = name;
-                raw.displayIndex = displayIndex++;
-                records.push({ uid: String(uid), raw, displayIndex: raw.displayIndex });
-            });
+            appendCopies(selected, records, '复制');
             worldbookPendingDocuments.set(target, { document, records });
             renderPanel();
             notify(`已暂存复制 ${selected.length} 个条目到“${target}”`, 'success');
@@ -824,8 +812,8 @@ export function createWorldbookModule(deps) {
         return rows;
     }
 
-    async function loadWorldbookCompareTarget(name = worldbookCompareTarget) {
-        stageCompareDraft();
+    async function loadWorldbookCompareTarget(name, discard = false) {
+        stageWorldbookDraft();
         const target = String(name || '').trim();
         if (!target || target === worldbookBook) {
             worldbookCompareTarget = worldbookBooks.find((book) => book !== worldbookBook) || '';
@@ -835,22 +823,22 @@ export function createWorldbookModule(deps) {
         if (!worldbookCompareTarget) {
             worldbookCompareDocument = null;
             worldbookCompareEntries = [];
-            worldbookCompareDraft = null;
             renderPanel();
             return false;
         }
         worldbookCompareLoading = true;
         worldbookVisibleLimit = 120;
-        worldbookCompareDraft = null;
         renderPanel();
         try {
-            const pending = worldbookPendingDocuments.get(worldbookCompareTarget);
-            worldbookCompareDocument = pending?.document ?? await loadFreshWorldInfoDocument(worldbookCompareTarget);
-            worldbookCompareEntries = pending?.records ?? worldbookRecords(worldbookCompareDocument);
+            const loaded = await readBook(worldbookCompareTarget, true, discard);
+            worldbookCompareDocument = loaded.document;
+            worldbookCompareEntries = loaded.records;
             return true;
         } catch (error) {
-            worldbookCompareDocument = null;
-            worldbookCompareEntries = [];
+            if (!discard) {
+                worldbookCompareDocument = null;
+                worldbookCompareEntries = [];
+            }
             notify(`读取对比世界书失败：${error.message}`, 'error');
             return false;
         } finally {
@@ -861,7 +849,7 @@ export function createWorldbookModule(deps) {
 
     async function toggleWorldbookCompare() {
         if (worldbookCompareOpen) {
-            stageCompareDraft();
+            stageWorldbookDraft();
             worldbookCompareOpen = false;
             renderPanel();
             return;
@@ -869,8 +857,7 @@ export function createWorldbookModule(deps) {
         if (!worldbookBook) return notify('请先选择一本世界书', 'warning');
         if (worldbookBooks.filter((name) => name !== worldbookBook).length === 0) return notify('至少需要两本世界书才能比较', 'warning');
         stageWorldbookDraft();
-        worldbookEditingUid = '';
-        worldbookDraft = null;
+        draftEntry = null;
         worldbookCompareOpen = true;
         await loadWorldbookCompareTarget(worldbookCompareTarget);
     }
@@ -882,10 +869,10 @@ export function createWorldbookModule(deps) {
 
     function startWorldbookCompareEdit(side, uid) {
         const normalizedSide = side === 'right' ? 'right' : 'left';
-        stageCompareDraft();
+        stageWorldbookDraft();
         const record = worldbookCompareRecord(normalizedSide, uid);
         if (!record) return notify('找不到要编辑的世界书条目', 'error');
-        worldbookCompareDraft = { side: normalizedSide, uid: String(record.uid), raw: deepClone(record.raw) };
+        openEntry(record, normalizedSide);
         renderPanel();
     }
 
@@ -898,29 +885,10 @@ export function createWorldbookModule(deps) {
         return raw;
     }
 
-    function compareDraftChanged() {
-        if (!worldbookCompareDraft) return false;
-        const { side, uid, raw } = worldbookCompareDraft;
-        return JSON.stringify(raw) !== JSON.stringify(worldbookCompareRecord(side, uid)?.raw);
-    }
-
-    function stageCompareDraft() {
-        if (!worldbookCompareDraft) return;
-        const { side, uid, raw } = worldbookCompareDraft;
-        const record = worldbookCompareRecord(side, uid);
-        const changed = compareDraftChanged();
-        worldbookCompareDraft = null;
-        if (!record || !changed) return;
-        record.raw = normalizeWorldbookDraft(record, raw);
-        if (side === 'right') {
-            worldbookPendingDocuments.set(worldbookCompareTarget, { document: worldbookCompareDocument, records: worldbookCompareEntries });
-        } else markWorldbookDirty();
-    }
-
     async function commitWorldbookCompareDraft() {
-        if (!worldbookCompareDraft) return;
-        const name = worldbookCompareDraft.side === 'right' ? worldbookCompareTarget : worldbookBook;
-        stageCompareDraft();
+        if (!draftEntry) return;
+        const name = draftEntry.side === 'right' ? worldbookCompareTarget : worldbookBook;
+        stageWorldbookDraft();
         if (worldbookPendingDocuments.has(name)) await savePendingWorldbooks(name);
         else renderPanel();
     }
@@ -945,21 +913,23 @@ export function createWorldbookModule(deps) {
         });
         if (!confirmed || source !== worldbookCompareRecord(leftToRight ? 'left' : 'right', source.uid)
             || destination !== worldbookCompareRecord(destinationSide, destination.uid)) return;
-        worldbookCompareDraft = { side: destinationSide, uid: destination.uid, raw: source.raw };
-        await commitWorldbookCompareDraft();
+        stageEntry(destination, source.raw, destinationSide);
+        await savePendingWorldbooks(destinationBook);
     }
 
     function toggleWorldbookFlag(uid, field, button) {
         const record = worldbookEntries.find((item) => item.uid === String(uid));
         if (!record) return;
-        const editing = record.uid === worldbookEditingUid && worldbookDraft;
+        const editing = record === draftEntry?.record && draftEntry.raw;
         const raw = editing || record.raw;
         raw[field] = !raw[field];
-        if (editing) markWorldbookDraftDirty();
-        else markWorldbookDirty();
+        if (!editing) markWorldbookDirty();
+        else worldbookSimulation = null;
         const row = button?.closest('.ctb-worldbook-entry');
         if (!row) return renderPanel();
-        row.outerHTML = renderWorldbookRows([record]);
+        row.classList.remove('is-off', 'is-blue', 'is-green');
+        row.classList.add(entryStatus(raw));
+        row.querySelector('.ctb-worldbook-entry-head').outerHTML = renderEntryHead(record, raw, !!editing);
         if (!worldbookSimulation) getRoot().querySelector('.ctb-worldbook-simulation')?.remove();
         syncSaveStatus();
     }
@@ -975,10 +945,7 @@ export function createWorldbookModule(deps) {
             count += 1;
         });
         if (count) markWorldbookDirty();
-        if (worldbookEditingUid) {
-            const record = worldbookEntries.find((item) => item.uid === String(worldbookEditingUid));
-            if (record) worldbookDraft = deepClone(record.raw);
-        }
+        if (draftEntry) openEntry(draftEntry.record);
         renderPanel();
         notify(`已为 ${count} 个条目开启“不可递归 + 阻止进一步递归”，关闭工具箱时统一保存`, 'success');
     }
@@ -999,11 +966,15 @@ export function createWorldbookModule(deps) {
         renderPanel();
     }
 
-    function worldbookKeywordHits(text, keywords, caseSensitive = false) {
+    function worldbookKeywordHits(keywords, scan, caseSensitive) {
         return (Array.isArray(keywords) ? keywords : [])
             .map((keyword) => String(keyword || '').trim())
             .filter(Boolean)
-            .filter((keyword) => text.includes(caseSensitive ? keyword : keyword.toLocaleLowerCase()));
+            .filter(keyword => {
+                const regex = keyword.startsWith('/') && scan.parseRegex?.(keyword);
+                if (regex) return regex.test(scan.text);
+                return caseSensitive ? scan.text.includes(keyword) : scan.folded.includes(keyword.toLocaleLowerCase());
+            });
     }
 
     function promptTemplateMessageRole(value, fallback = 'system') {
@@ -1127,7 +1098,8 @@ export function createWorldbookModule(deps) {
             text: `${messageName(message)}: ${messageText(message)}`,
         }));
         const scanText = floors.map((floor) => floor.text).join('\n');
-        const foldedText = scanText.toLocaleLowerCase();
+        const scan = { text: scanText, folded: scanText.toLocaleLowerCase() };
+        const isRegexKey = key => typeof key === 'string' && key.trimStart().startsWith('/');
         const triggered = [];
         let scanned = 0;
         for (const record of ordered) {
@@ -1139,12 +1111,17 @@ export function createWorldbookModule(deps) {
                 continue;
             }
             const caseSensitive = Boolean(raw.caseSensitive ?? raw.case_sensitive);
-            const source = caseSensitive ? scanText : foldedText;
-            const primary = worldbookKeywordHits(source, raw.key, caseSensitive);
+            if (!scan.parseRegex && Array.isArray(raw.key) && raw.key.some(isRegexKey)) {
+                scan.parseRegex = (await worldInfoModule()).parseRegexFromString;
+            }
+            const primary = worldbookKeywordHits(raw.key, scan, caseSensitive);
             if (!primary.length) continue;
             const secondaryKeys = Array.isArray(raw.keysecondary) ? raw.keysecondary.filter((item) => String(item || '').trim()) : [];
             const usesSecondary = secondaryKeys.length > 0 && raw.selective !== false;
-            const secondary = usesSecondary ? worldbookKeywordHits(source, secondaryKeys, caseSensitive) : [];
+            if (usesSecondary && !scan.parseRegex && secondaryKeys.some(isRegexKey)) {
+                scan.parseRegex = (await worldInfoModule()).parseRegexFromString;
+            }
+            const secondary = usesSecondary ? worldbookKeywordHits(secondaryKeys, scan, caseSensitive) : [];
             const logic = [0, 1, 2, 3].includes(Number(raw.selectiveLogic)) ? Number(raw.selectiveLogic) : 0;
             const secondaryPass = !usesSecondary
                 || (logic === 0 && secondary.length > 0)
@@ -1250,7 +1227,7 @@ export function createWorldbookModule(deps) {
             .filter(item => comparing || item.value !== 7 || position === 7)
             .map(item => `<option value="${item.value}"${position === item.value ? ' selected' : ''}>${item.label}</option>`).join('');
         return `<details class="ctb-entry-settings">
-            <summary>名称、关键词与递归${comparing ? '' : `<span data-worldbook-draft-status>${worldbookDraftDirty ? '当前条目有未暂存修改' : ''}</span>`}</summary>
+            <summary>名称、关键词与递归${comparing ? '' : `<span data-worldbook-draft-status>${draftChanged() ? '当前条目有未暂存修改' : ''}</span>`}</summary>
             <div class="ctb-worldbook-editor-grid">
                 <label class="ctb-field"><span>名称</span><input class="ctb-input" id="${prefix}comment" placeholder="条目名称" value="${escapeHTML(draft.comment || '')}"></label>
                 <label class="ctb-field"><span>关键词逻辑</span><select class="ctb-input" id="${prefix}selective-logic">${renderWorldbookLogicOptions(draft.selectiveLogic)}</select></label>
@@ -1270,9 +1247,9 @@ export function createWorldbookModule(deps) {
         </div>`;
     }
 
-    function renderWorldbookInlineEditor(record) {
+    function renderWorldbookInlineEditor() {
         return `<div class="ctb-worldbook-inline-editor">
-            ${renderEntryFields(worldbookDraft || record.raw || {})}
+            ${renderEntryFields(draftEntry.raw)}
             <div class="ctb-inline ctb-manager-actions">
                 <button type="button" class="ctb-button" data-action="discard-worldbook-entry">放弃本条修改</button>
                 <button type="button" class="ctb-button ctb-primary" data-action="apply-worldbook-entry">暂存条目</button>
@@ -1281,7 +1258,7 @@ export function createWorldbookModule(deps) {
     }
 
     function renderWorldbookCompareDraftFields() {
-        const draft = worldbookCompareDraft?.raw;
+        const draft = draftEntry?.raw;
         if (!draft) return '';
         return `<div class="ctb-worldbook-compare-editor">
             ${renderEntryFields(draft, true)}
@@ -1334,7 +1311,7 @@ export function createWorldbookModule(deps) {
 
     function renderWorldbookCompareSide(record, side, highlightedContent, differences) {
         const raw = record?.raw || {};
-        const editing = worldbookCompareDraft?.side === side && String(worldbookCompareDraft?.uid) === String(record?.uid);
+        const editing = draftEntry?.side === side && draftEntry.record === record;
         const sideName = side === 'right' ? worldbookCompareTarget : worldbookBook;
         if (editing) return `<div class="ctb-preset-compare-side ctb-worldbook-compare-side is-editing"><small>${escapeHTML(sideName)} · 直接编辑</small>${renderWorldbookCompareDraftFields()}</div>`;
         const position = WORLDBOOK_POSITIONS.find((item) => item.value === worldbookPosition(raw))?.label || '角色定义后';
@@ -1391,32 +1368,41 @@ export function createWorldbookModule(deps) {
         </div>`;
     }
 
-    function renderWorldbookRows(records) {
-        return records.map((record) => {
-            const expanded = record.uid === String(worldbookEditingUid) && !!worldbookDraft;
-            const raw = expanded ? worldbookDraft : (record.raw || {});
-            const statusClass = raw.disable ? 'is-off' : raw.constant ? 'is-blue' : 'is-green';
-            // 灯色与开关仍可独立编辑；关闭时界面统一置灰，但不丢失原灯色。
-            const lightClass = raw.constant ? 'is-blue' : 'is-green';
-            const selected = worldbookBatchMode && worldbookSelected.has(record.uid);
-            const lightTitle = raw.disable
-                ? (raw.constant ? '当前关闭（蓝灯设定），点击切换绿灯设定' : '当前关闭（绿灯设定），点击切换蓝灯设定')
-                : raw.constant ? '当前蓝灯，点击切换绿灯' : '当前绿灯，点击切换蓝灯';
-            const enabledTitle = raw.disable ? '条目已关闭，点击开启' : '条目已开启，点击关闭';
-            return `<article class="ctb-worldbook-entry ${statusClass}${expanded ? ' is-expanded' : ''}${selected ? ' is-selected' : ''}" data-worldbook-row-uid="${escapeHTML(record.uid)}">
-                <div class="ctb-worldbook-entry-head${worldbookBatchMode ? ' is-batch-mode' : ''}">
-                    ${worldbookBatchMode ? `<input type="checkbox" data-worldbook-select-uid="${escapeHTML(record.uid)}"${selected ? ' checked' : ''} aria-label="选择条目 ${escapeHTML(worldbookRecordLabel(record))}">` : ''}
-                    <div class="ctb-worldbook-status-controls" aria-label="条目状态">
-                        <button type="button" class="ctb-worldbook-enabled-button${raw.disable ? ' is-off' : ' is-on'}" data-action="toggle-worldbook-enabled" data-worldbook-uid="${escapeHTML(record.uid)}" title="${escapeHTML(enabledTitle)}" aria-label="${escapeHTML(enabledTitle)}"><span class="ctb-worldbook-power-track" aria-hidden="true"></span></button>
-                        <button type="button" class="ctb-worldbook-light-button ${lightClass}${raw.disable ? ' is-off' : ''}" data-action="cycle-worldbook-light" data-worldbook-uid="${escapeHTML(record.uid)}" title="${escapeHTML(lightTitle)}" aria-label="${escapeHTML(lightTitle)}"><span class="ctb-worldbook-light-dot" aria-hidden="true"></span></button>
-                        <span class="ctb-worldbook-word-count" title="正文字符数">${worldbookWordCount(record)} 字</span>
-                    </div>
-                    <button type="button" class="ctb-worldbook-entry-toggle" data-action="toggle-worldbook-entry" data-worldbook-uid="${escapeHTML(record.uid)}" aria-expanded="${expanded ? 'true' : 'false'}">
-                        <span class="ctb-worldbook-entry-main"><strong>${escapeHTML(worldbookRecordLabel(record))}</strong></span>
-                        <span class="ctb-worldbook-chevron" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"></path></svg></span>
-                    </button>
+    function entryStatus(raw) {
+        return raw.disable ? 'is-off' : raw.constant ? 'is-blue' : 'is-green';
+    }
+
+    function renderEntryHead(record, raw, expanded) {
+        // 灯色与开关仍可独立编辑；关闭时界面统一置灰，但不丢失原灯色。
+        const label = escapeHTML(worldbookRecordLabel({ uid: record.uid, raw }));
+        const lightClass = raw.constant ? 'is-blue' : 'is-green';
+        const selected = worldbookBatchMode && worldbookSelected.has(record.uid);
+        const lightTitle = raw.disable
+            ? (raw.constant ? '当前关闭（蓝灯设定），点击切换绿灯设定' : '当前关闭（绿灯设定），点击切换蓝灯设定')
+            : raw.constant ? '当前蓝灯，点击切换绿灯' : '当前绿灯，点击切换蓝灯';
+        const enabledTitle = raw.disable ? '条目已关闭，点击开启' : '条目已开启，点击关闭';
+        return `<div class="ctb-worldbook-entry-head${worldbookBatchMode ? ' is-batch-mode' : ''}">
+                ${worldbookBatchMode ? `<input type="checkbox" data-worldbook-select-uid="${escapeHTML(record.uid)}"${selected ? ' checked' : ''} aria-label="选择条目 ${label}">` : ''}
+                <div class="ctb-worldbook-status-controls" aria-label="条目状态">
+                    <button type="button" class="ctb-worldbook-enabled-button${raw.disable ? ' is-off' : ' is-on'}" data-action="toggle-worldbook-enabled" data-worldbook-uid="${escapeHTML(record.uid)}" title="${escapeHTML(enabledTitle)}" aria-label="${escapeHTML(enabledTitle)}"><span class="ctb-worldbook-power-track" aria-hidden="true"></span></button>
+                    <button type="button" class="ctb-worldbook-light-button ${lightClass}${raw.disable ? ' is-off' : ''}" data-action="cycle-worldbook-light" data-worldbook-uid="${escapeHTML(record.uid)}" title="${escapeHTML(lightTitle)}" aria-label="${escapeHTML(lightTitle)}"><span class="ctb-worldbook-light-dot" aria-hidden="true"></span></button>
+                    <span class="ctb-worldbook-word-count" title="正文字符数">${countNonWhitespaceCharacters(raw.content)} 字</span>
                 </div>
-                ${expanded ? renderWorldbookInlineEditor(record) : ''}
+                <button type="button" class="ctb-worldbook-entry-toggle" data-action="toggle-worldbook-entry" data-worldbook-uid="${escapeHTML(record.uid)}" aria-expanded="${expanded ? 'true' : 'false'}">
+                    <span class="ctb-worldbook-entry-main"><strong>${label}</strong></span>
+                    <span class="ctb-worldbook-chevron" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"></path></svg></span>
+                </button>
+            </div>`;
+    }
+
+    function renderWorldbookRows(records) {
+        return records.map(record => {
+            const expanded = record === draftEntry?.record;
+            const raw = expanded ? draftEntry.raw : record.raw;
+            const selected = worldbookBatchMode && worldbookSelected.has(record.uid);
+            return `<article class="ctb-worldbook-entry ${entryStatus(raw)}${expanded ? ' is-expanded' : ''}${selected ? ' is-selected' : ''}" data-worldbook-row-uid="${escapeHTML(record.uid)}">
+                ${renderEntryHead(record, raw, expanded)}
+                ${expanded ? renderWorldbookInlineEditor() : ''}
             </article>`;
         }).join('');
     }
@@ -1492,21 +1478,18 @@ export function createWorldbookModule(deps) {
             ${selected && !worldbookCompareOpen && !worldbookLoading ? `<div class="ctb-binding-status">本聊天启用 ${worldbookEntries.filter(record => selected.has(record.uid)).length} 条 · 下方开关为全局设置</div>` : ''}
             ${worldbookCompareOpen ? renderWorldbookCompare() : `${renderWorldbookSimulation()}${batchTools}<div class="ctb-worldbook-entry-list">${list}</div>`}
             </section>
-            <div class="ctb-inline ctb-manager-savebar" id="ctb-wb-save"${worldbookDraftDirty || worldbookPendingDocuments.size || compareDraftChanged() ? '' : ' hidden'}><span data-worldbook-save-status>有未保存的修改</span><button type="button" class="ctb-button ctb-save" data-action="save-worldbook"${worldbookSaving ? ' disabled' : ''}>${worldbookSaving ? '保存中…' : '现在保存'}</button></div>`;
+            <div class="ctb-inline ctb-manager-savebar" id="ctb-wb-save"${worldbookPendingDocuments.size || draftChanged() ? '' : ' hidden'}><span data-worldbook-save-status>有未保存的修改</span><button type="button" class="ctb-button ctb-save" data-action="save-worldbook"${worldbookSaving ? ' disabled' : ''}>${worldbookSaving ? '保存中…' : '现在保存'}</button></div>`;
     }
 
     function discardChanges() {
         worldbookPendingDocuments.clear();
-        worldbookDraftDirty = false;
-        worldbookDraft = null;
-        worldbookEditingUid = '';
+        draftEntry = null;
         worldbookDocument = null;
         worldbookEntries = [];
         worldbookSelected = new Set();
         worldbookLoadedOnce = false;
         worldbookSimulation = null;
         worldbookCompareOpen = false;
-        worldbookCompareDraft = null;
         worldbookCompareDocument = null;
         worldbookCompareEntries = [];
     }
@@ -1516,7 +1499,7 @@ export function createWorldbookModule(deps) {
             notify('世界书正在读取或保存，请完成后再关闭', 'info');
             return false;
         }
-        if (worldbookDraftDirty || worldbookPendingDocuments.size || compareDraftChanged()) {
+        if (worldbookPendingDocuments.size || draftChanged()) {
             const decision = await requestSaveBeforeClose('保存世界书并关闭', '世界书有未保存修改。你可以保存后关闭、直接放弃修改退出，或返回继续编辑。');
             if (decision === 'cancel' || decision === null) return false;
             if (decision === 'discard') return discardChanges;
@@ -1529,7 +1512,7 @@ export function createWorldbookModule(deps) {
         const match = /^ctb-worldbook-(compare-)?(.+)$/.exec(target.id);
         if (!match) return false;
         const [, compare, field] = match;
-        const draft = compare ? worldbookCompareDraft?.raw : worldbookDraft;
+        const draft = Boolean(compare) === Boolean(draftEntry?.side) && draftEntry?.raw;
         if (!draft) return false;
         const { value, checked } = target;
         if (change) {
@@ -1553,11 +1536,7 @@ export function createWorldbookModule(deps) {
                 default: return false;
             }
         }
-        if (!compare) markWorldbookDraftDirty();
-        else if (!worldbookCompareDraft.touched) {
-            worldbookCompareDraft.touched = true;
-            syncSaveStatus();
-        }
+        syncSaveStatus();
         return true;
     }
 
@@ -1591,17 +1570,17 @@ export function createWorldbookModule(deps) {
         if (action.startsWith('binding-')) return bindings.act(action, data);
         if (worldbookLoading || worldbookSaving || worldbookCompareLoading) return true;
         switch (action) {
-            case 'refresh-worldbook': await loadWorldbookManager({ force: true, book: worldbookBook }); return true;
+            case 'refresh-worldbook': await refreshWorldbook(); return true;
             case 'create-worldbook': await createWorldbookBook(); return true;
             case 'rename-worldbook': await renameWorldbookBook(); return true;
             case 'delete-worldbook': await deleteWorldbookBook(); return true;
             case 'new-worldbook-entry': createWorldbookEntry(); return true;
             case 'toggle-worldbook-batch': toggleWorldbookBatchMode(); return true;
             case 'toggle-worldbook-compare': await toggleWorldbookCompare(); return true;
-            case 'refresh-worldbook-compare': await loadWorldbookCompareTarget(worldbookCompareTarget); return true;
+            case 'refresh-worldbook-compare': await refreshWorldbook(true); return true;
             case 'edit-worldbook-compare-entry': startWorldbookCompareEdit(data.worldbookCompareSide, data.worldbookUid); return true;
             case 'save-worldbook-compare-edit': await commitWorldbookCompareDraft(); return true;
-            case 'cancel-worldbook-compare-edit': worldbookCompareDraft = null; renderPanel(); return true;
+            case 'cancel-worldbook-compare-edit': draftEntry = null; renderPanel(); return true;
             case 'overwrite-worldbook-compare-entry': await overwriteWorldbookCompareEntry(data.worldbookCompareDirection, data.worldbookLeftUid, data.worldbookRightUid); return true;
             case 'last-worldbook-triggers':
                 worldbookSimulation = worldbookSimulation?.last ? null : { book: worldbookBook, last: true };
@@ -1617,7 +1596,12 @@ export function createWorldbookModule(deps) {
             case 'select-all-worldbook-entries': setWorldbookSelection('all'); return true;
             case 'clear-worldbook-selection': setWorldbookSelection('clear'); return true;
             case 'enable-selected-worldbook-recursion-guards': enableSelectedWorldbookRecursionGuards(); return true;
-            case 'apply-worldbook-entry': applyWorldbookDraft(); return true;
+            case 'apply-worldbook-entry':
+                if (stageWorldbookDraft()) {
+                    renderPanel();
+                    notify('条目已暂存，点击“现在保存”写入文件', 'success');
+                }
+                return true;
             case 'discard-worldbook-entry': discardWorldbookDraft(); return true;
             case 'save-worldbook': await savePendingWorldbooks(); return true;
             case 'copy-worldbook-entries': copySelectedWorldbookEntries(); return true;
@@ -1629,11 +1613,9 @@ export function createWorldbookModule(deps) {
 
     return {
         onPanelClosed: bindings.reset,
-        originalContent: () => {
-            const { side = 'left', uid = worldbookEditingUid } = worldbookCompareDraft || {};
-            return worldbookCompareRecord(side, uid)?.savedContent ?? '';
-        },
+        originalContent: () => draftEntry?.record.savedContent ?? '',
         bindEvents: bindings.bindEvents,
+        chatRestored: bindings.chatRestored,
         destroy: bindings.destroy,
         renderTab: renderWorldbookTab,
         handleInput,

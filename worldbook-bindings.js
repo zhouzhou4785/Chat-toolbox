@@ -3,6 +3,10 @@ const macroName = 'ctb_persona';
 const marker = `{{${macroName}}}`;
 const slots = { persona: '人设', family: '家人' };
 
+export function worldInfoModule() {
+    return import(new URL('scripts/world-info.js', document.baseURI).href);
+}
+
 export function createWorldbookBindings(deps, getEntries, changed, sortRecords, scanWorldbook) {
     const { getContext, getSettings, saveSettings, saveChat, renderPanel, notify, escapeHTML } = deps;
     let editor;
@@ -18,10 +22,6 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         const binding = getContext().chatMetadata?.[key]?.[slot];
         // 不同书可能有相同的 UID，换书后不能沿用旧书的选择。
         return binding?.book && binding.book === getSettings().bindingBooks?.[slot] ? binding : null;
-    }
-
-    function worldInfoModule() {
-        return import(new URL('scripts/world-info.js', document.baseURI).href);
     }
 
     async function globalBooks() {
@@ -46,13 +46,18 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         }
     }
 
+    function sameBinding(a, b) {
+        return a === b || (a?.book && a.book === b?.book && a.uids.length === b.uids.length
+            && a.uids.every((uid, i) => uid === b.uids[i]));
+    }
+
     function readPersona() {
-        if (!prepared || prepared.binding !== currentBinding('persona') || prepared.chat !== currentChat()) return '';
+        if (!prepared || !sameBinding(prepared.binding, currentBinding('persona')) || prepared.chat !== currentChat()) return '';
         return formatPersona(prepared.body);
     }
 
     // 酒馆会在扫描世界书之前读取 {{persona}}，宏本身只能同步返回。
-    async function preparePersona() {
+    async function preparePersona(updated) {
         const ticket = ++revision;
         const binding = currentBinding('persona');
         prepared = null;
@@ -60,8 +65,8 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         const chat = currentChat();
         try {
             if (!(await globalBooks()).includes(binding.book) || ticket !== revision) return;
-            const data = await getContext().loadWorldInfo(binding.book);
-            if (ticket !== revision || binding !== currentBinding('persona') || chat !== currentChat()) return;
+            const data = updated ?? await getContext().loadWorldInfo(binding.book);
+            if (ticket !== revision || !sameBinding(binding, currentBinding('persona')) || chat !== currentChat()) return;
             if (!data?.entries) throw new Error('无法读取人设世界书');
             const selected = new Set(binding.uids.map(String));
             const records = Object.entries(data.entries).map(([id, raw]) => ({ uid: String(raw.uid ?? id), raw }));
@@ -156,6 +161,13 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         pendingRound = null;
     }
 
+    function chatRestored() {
+        lastRound = pendingRound = null;
+        editor = null;
+        changed();
+        return preparePersona();
+    }
+
     function bindEvents() {
         const context = getContext();
         const { eventSource, eventTypes, macros } = context;
@@ -172,13 +184,8 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
             [eventTypes.WORLD_INFO_ACTIVATED, activated],
             [eventTypes.GENERATE_AFTER_DATA, finishRound],
             [eventTypes.GENERATION_STOPPED, () => { pendingRound = null; }],
-            [eventTypes.WORLDINFO_UPDATED, name => name === currentBinding('persona')?.book && preparePersona()],
-            [eventTypes.CHAT_CHANGED, () => {
-                lastRound = pendingRound = null;
-                editor = null;
-                changed();
-                return preparePersona();
-            }],
+            [eventTypes.WORLDINFO_UPDATED, (name, data) => name === currentBinding('persona')?.book && preparePersona(data)],
+            [eventTypes.CHAT_CHANGED, chatRestored],
         ].filter(([type]) => type);
         for (const [type, handler] of events) eventSource.on(type, handler);
         preparePersona();
@@ -219,8 +226,9 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         if (chat !== currentChat()) return;
         const defaults = getSettings().bindingBooks || {};
         const rows = Object.entries(slots).map(([slot, title]) => {
-            const binding = currentBinding(slot);
-            return { slot, title, book: defaults[slot] || '', active: Boolean(binding), selected: new Set(binding?.uids || []) };
+            const book = books.includes(defaults[slot]) ? defaults[slot] : '';
+            const binding = book && currentBinding(slot);
+            return { slot, title, book, active: Boolean(binding), selected: new Set(binding?.uids || []) };
         });
         editor = { chat, rows, books: [...new Set(books)] };
         if (!rows.some(row => row.book)) editor.setup = {};
@@ -456,7 +464,7 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
             if (action === 'binding-read') return await readSwitches();
             if (action === 'binding-save') return await save();
             if (action === 'binding-books') {
-                editor.setup = { ...getSettings().bindingBooks };
+                editor.setup = Object.fromEntries(editor.rows.map(row => [row.slot, row.book]));
                 return renderPanel();
             }
             if (action === 'binding-books-save') return await saveBooks();
@@ -470,5 +478,5 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         }
     }
 
-    return { tipKey: () => editor?.setup ? 'bookSetup' : editor ? 'binding' : null, render, change, act, switches, preview, lastTriggers: () => lastRound?.chat === currentChat() ? lastRound?.books : null, bindEvents, reset: () => { editor = null; }, destroy: () => disconnect?.() };
+    return { chatRestored, tipKey: () => editor?.setup ? 'bookSetup' : editor ? 'binding' : null, render, change, act, switches, preview, lastTriggers: () => lastRound?.chat === currentChat() ? lastRound?.books : null, bindEvents, reset: () => { editor = null; }, destroy: () => disconnect?.() };
 }

@@ -27,7 +27,6 @@ export function createIfBranchModule(deps) {
         requestDialog,
         renderPanel,
         isPanelTabActive,
-        isDestroyed,
     } = deps;
 
     let ifBranchLibraryView = 'prompts';
@@ -385,6 +384,7 @@ export function createIfBranchModule(deps) {
                     if (ifBranchMetadata() !== branch || chat.length !== startIndex + i) throw new Error('楼层数量异常，已停止删除');
                 }
                 restoreIfBranchCheckpoint(branch);
+                deps.onChatRestored();
             }
             if (!(await saveChat())) throw new Error('本次变更尚未保存，请检查连接并手动保存聊天');
             ifBranchReader = null;
@@ -591,13 +591,6 @@ export function createIfBranchModule(deps) {
         return true;
     }
 
-    function handleGlobalKeydown(event) {
-        if (event.key !== 'Escape' || !ifBranchReader || isDestroyed()) return;
-        event.preventDefault();
-        event.stopPropagation();
-        closeReader();
-    }
-
     function destroy() {
         ifBranchReader = null;
         ifPromptEditor = null;
@@ -610,7 +603,6 @@ export function createIfBranchModule(deps) {
         renderReader: renderIfBranchReader,
         handleInput,
         handleAction,
-        handleGlobalKeydown,
         bindEvents: bindIfBranchEvents,
         closeReader,
         hasReader: () => Boolean(ifBranchReader),

@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.3.7
+// @version      1.3.8
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
@@ -15,11 +15,12 @@ import { createPostEditModule } from './post-edit.js';
 (function () {
     'use strict';
 
-    const VERSION = '1.3.7';
+    const VERSION = '1.3.8';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
     const QR_ENTRY_ID = `${PREFIX}-qr-entry`;
+    const controlIds = new Set(['extensionsMenu', 'extensions_settings', 'send_form', 'qr--bar', 'qr--popout']);
     const SETTINGS_ID = `${PREFIX}-extension-settings`;
     const INSTANCE_KEY = '__ChatToolbox__';
     const COMMAND_HANDLER_KEY = '__ChatToolboxCommandHandler__';
@@ -207,7 +208,8 @@ import { createPostEditModule } from './post-edit.js';
             context.extensionSettings[STORAGE_KEY] = {
                 showQrIcon: settings.showQrIcon,
                 ai: { channels: settings.ai.channels.map(normalizeSavedChannel).filter(Boolean) },
-                postEdit: { channelId, systemPrompt, rules, presets: deepClone(presets) },
+                postEdit: { channelId, rules, presets: deepClone(presets),
+                    ...(systemPrompt === defaultPostEditSystemPrompt() ? {} : { systemPrompt }) },
                 bindingBooks: settings.bindingBooks,
                 ifBranch: saveLibrary || !stored?.ifBranch ? deepClone(settings.ifBranch) : stored.ifBranch,
             };
@@ -233,16 +235,19 @@ import { createPostEditModule } from './post-edit.js';
         if (settingsSaveTimer) saveSettings();
     }
 
+    function dismissNotice() {
+        host.clearTimeout(noticeTimer);
+        transientNotice = null;
+        syncTransientNotice();
+    }
+
     function notify(message, level = 'info') {
         const toastr = host.toastr;
         if (root && !root.hidden) {
             transientNotice = { message: String(message), level: String(level || 'info') };
             syncTransientNotice();
             host.clearTimeout(noticeTimer);
-            noticeTimer = host.setTimeout(() => {
-                transientNotice = null;
-                syncTransientNotice();
-            }, level === 'error' ? 9000 : 4200);
+            noticeTimer = host.setTimeout(dismissNotice, level === 'error' ? 9000 : 4200);
             return;
         }
         if (toastr && typeof toastr[level] === 'function') toastr[level](message);
@@ -250,7 +255,7 @@ import { createPostEditModule } from './post-edit.js';
     }
 
     function defaultPostEditSystemPrompt() {
-        return '你是中文文学文本的词句修订器。逐段检查正文，只修改词句表达，不续写剧情，不新增或删减事实、人物、事件、对白含义与段落顺序。对每一段都给出修改原因，并返回可直接替换的完整修订正文。只输出 JSON，不输出 Markdown。';
+        return '你是中文文学文本的词句修订器。逐段检查正文，只修改词句表达，不续写剧情，不新增或删减事实、人物、事件、对白含义与段落顺序。只返回需要修改的段落，简述原因并给出该段完整修订稿。只输出 JSON，不输出 Markdown。';
     }
 
     function renderTransientNotice() {
@@ -590,7 +595,7 @@ import { createPostEditModule } from './post-edit.js';
             if (typeof presetDecision === 'function') presetDecision();
             searchExport.onPanelClosed();
             worldbook.onPanelClosed();
-            transientNotice = null;
+            dismissNotice();
             cancelPendingDialog();
             rememberPanelScroll();
             panelScrollState.delete('search');
@@ -649,7 +654,6 @@ import { createPostEditModule } from './post-edit.js';
         messageText,
         setMessageText,
         isAssistantMessage,
-        escapeRegex,
         normalizeBlankLines,
         saveChat,
         verifySavedEntries,
@@ -692,8 +696,8 @@ import { createPostEditModule } from './post-edit.js';
         escapeHTML,
         requestDialog,
         renderPanel,
+        onChatRestored: () => worldbook.chatRestored(),
         isPanelTabActive: (tab) => Boolean(root && !root.hidden && activeTab === tab),
-        isDestroyed: () => destroyed,
     });
 
 
@@ -856,6 +860,18 @@ import { createPostEditModule } from './post-edit.js';
     }
 
 
+    function handleEscape(event) {
+        if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || root.hidden) return;
+        if (root.querySelector('.ctb-zoom[open]')) return; // 原生 dialog 自行处理。
+        if (transientNotice && transientNotice.level !== 'success') dismissNotice();
+        else if (pendingDialog) {
+            cancelPendingDialog();
+            renderPanel();
+        } else if (!ifBranch.closeReader()) return;
+        event.preventDefault();
+        event.stopPropagation();
+    }
+
     function createUI() {
 
         root = doc.createElement('div');
@@ -867,13 +883,6 @@ import { createPostEditModule } from './post-edit.js';
         root.addEventListener('change', handleChange);
         root.addEventListener('keydown', (event) => {
             if (event.isComposing || event.keyCode === 229) return;
-            if (pendingDialog && event.key === 'Escape') {
-                event.preventDefault();
-                event.stopPropagation();
-                cancelPendingDialog();
-                renderPanel();
-                return;
-            }
             if (pendingDialog?.kind === 'prompt' && event.key === 'Enter' && event.target?.id === 'ctb-dialog-input') {
                 event.preventDefault();
                 resolvePendingDialog(0);
@@ -886,9 +895,14 @@ import { createPostEditModule } from './post-edit.js';
             }
             searchExport.handleKeydown(event);
         });
+        let backdrop;
+        root.addEventListener('pointerdown', ({ target }) => {
+            backdrop = target === root || target.classList.contains('ctb-reader-overlay') ? target : null;
+        });
         root.addEventListener('click', (event) => {
-            if (event.target === root) return closePanel();
-            if (event.target.classList?.contains('ctb-reader-overlay')) return ifBranch.closeReader();
+            const clickedBackdrop = event.target === backdrop;
+            backdrop = null;
+            if (clickedBackdrop) return event.target === root ? closePanel() : ifBranch.closeReader();
             const button = event.target.closest('[data-action]');
             if (button) handleAction(button.dataset.action, button.dataset, button);
         });
@@ -916,7 +930,7 @@ import { createPostEditModule } from './post-edit.js';
             case 'toggle-ui-theme':
                 settings.uiTheme = settings.uiTheme === 'green' ? 'blue' : 'green';
                 return renderPanel();
-            case 'close-notice': transientNotice = null; return syncTransientNotice();
+            case 'close-notice': return dismissNotice();
             case 'resolve-dialog': return resolvePendingDialog(data.dialogChoice);
             case 'tab':
                 rememberPanelScroll(activeTab);
@@ -1013,8 +1027,13 @@ import { createPostEditModule } from './post-edit.js';
         if (entry.parentElement !== row) row.prepend(entry);
     }
 
-    function mountControls() {
+    function mountControls(mutations) {
         if (destroyed) return;
+        // 等待入口时只关心挂载节点；聊天流式更新在更深层，不需要监听子树。
+        if (mutations && !mutations.some(({target, addedNodes, removedNodes}) => {
+            if (target !== doc.body && target.id !== 'send_form') return true;
+            return [...addedNodes, ...removedNodes].some(node => controlIds.has(node.id));
+        })) return;
         menuObserver.disconnect();
         const watch = node => menuObserver.observe(node || doc.body, { childList: true });
         const wand = doc.getElementById('extensionsMenu');
@@ -1066,7 +1085,7 @@ import { createPostEditModule } from './post-edit.js';
         host.clearTimeout(noticeTimer);
         host.removeEventListener('pagehide', destroy);
         cancelPendingDialog();
-        host.removeEventListener('keydown', ifBranch.handleGlobalKeydown, true);
+        host.removeEventListener('keydown', handleEscape, true);
         if (host[COMMAND_HANDLER_KEY] === commandHandler) {
             host[COMMAND_HANDLER_KEY] = null;
         }
@@ -1093,7 +1112,7 @@ import { createPostEditModule } from './post-edit.js';
         ifBranch.bindEvents();
         worldbook.bindEvents();
         host.addEventListener('pagehide', destroy, { once: true });
-        host.addEventListener('keydown', ifBranch.handleGlobalKeydown, true);
+        host.addEventListener('keydown', handleEscape, true);
         host[INSTANCE_KEY] = destroy;
         console.info(`[聊天工具箱] v${VERSION} 已加载`);
     }

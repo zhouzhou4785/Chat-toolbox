@@ -1,3 +1,5 @@
+import { messageTagName, pairedTags, searchRanges, readingText } from './message-tags.js';
+
 export function createSearchExportModule(deps) {
     const {
         host, doc, prefix, maxResults, getSettings, getContext, getChat,
@@ -99,25 +101,9 @@ export function createSearchExportModule(deps) {
         if (ui.scope !== 'mes' || !ui.tagEnabled) return '';
         const value = ui.searchTag.trim();
         if (!value) throw new Error('已勾选限定标签，请填写标签名或取消勾选');
-        const tag = value.startsWith('<') && value.endsWith('>') ? value.slice(1, -1) : value;
-        if (!/^[A-Za-z_\u4e00-\u9fff][\w:.\-\u4e00-\u9fff]*$/.test(tag)) throw new Error('请填写一个标签名，例如 content');
+        const tag = messageTagName(value);
+        if (!tag) throw new Error('请填写一个标签名，例如 content');
         return tag.toLowerCase();
-    }
-
-    // Offsets refer to the untouched message. Only publish ranges from a closed pair.
-    function* searchRanges(text, tag) {
-        if (!tag) { yield [0, text.length]; return; }
-        const tokens = /<!--[\s\S]*?(?:-->|$)|<(\/?)([\w:.\-\u4e00-\u9fff]+)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/g;
-        let depth = 0, start = 0;
-        const pieces = [];
-        for (const token of text.matchAll(tokens)) {
-            if (token[2]?.toLowerCase() !== tag) continue;
-            if (depth > 0) pieces.push([start, token.index]);
-            if (token[1]) {
-                if (depth > 0 && --depth === 0) { yield* pieces; pieces.length = 0; }
-            } else if (!/\/\s*>$/.test(token[0])) depth++;
-            start = token.index + token[0].length;
-        }
     }
 
     function rewriteRanges(text, tag, transform) {
@@ -186,7 +172,7 @@ export function createSearchExportModule(deps) {
         } catch (error) {
             resetResults();
             renderPanel();
-            notify(error.message, 'error');
+            if (!silent) notify(error.message, 'error');
         }
     }
 
@@ -542,45 +528,32 @@ export function createSearchExportModule(deps) {
         return [...new Set(String(value || '')
             .split(/[,，\n]/)
             .map((tag) => tag.trim().replace(/^<\/?|\/?>(?=$)/g, ''))
-            .filter((tag) => /^[A-Za-z_\u4e00-\u9fff][\w:.\-\u4e00-\u9fff]*$/.test(tag)))];
+            .filter(messageTagName))];
     }
 
     function extractTags(text, tags) {
-        if (!tags.length) return text;
+        if (!tags.size) return text;
         const parts = [];
-        tags.forEach((tag) => {
-            const re = new RegExp(`<${escapeRegex(tag)}(?:\\s[^<>]*)?>([\\s\\S]*?)<\\/${escapeRegex(tag)}>`, 'gi');
-            for (const match of text.matchAll(re)) parts.push({ index: match.index ?? 0, content: match[1] });
-        });
-        return parts.sort((a, b) => a.index - b.index).map((part) => part.content).join('\n\n');
+        let previousEnd = -1;
+        for (const { start, end } of pairedTags(text, tags)) {
+            if (start < previousEnd) continue;
+            parts.push(text.slice(start, end));
+            previousEnd = end;
+        }
+        return parts.join('\n\n');
     }
 
     function collectPairedTagOptions() {
         const ignored = new Set(['a', 'b', 'blockquote', 'body', 'code', 'details', 'div', 'em', 'head', 'html', 'i', 'li', 'ol', 'p', 'pre', 'script', 'small', 'span', 'strong', 'style', 'summary', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul']);
         const map = new Map();
         for (const row of iterateRows()) {
-            const text = String(row.text || '');
-            const openings = new Map();
-            const closings = new Map();
-            for (const match of text.matchAll(/<([A-Za-z_\u4e00-\u9fff][\w:.\-\u4e00-\u9fff]*)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/g)) {
-                if (/\/\s*>$/.test(match[0])) continue;
-                const key = match[1].toLocaleLowerCase();
+            for (const { name } of pairedTags(row.text)) {
+                const key = name.toLowerCase();
                 if (ignored.has(key)) continue;
-                const item = openings.get(key) || { name: match[1], count: 0 };
-                item.count += 1;
-                openings.set(key, item);
+                const item = map.get(key) || { name, count: 0 };
+                item.count++;
+                map.set(key, item);
             }
-            for (const match of text.matchAll(/<\/([A-Za-z_\u4e00-\u9fff][\w:.\-\u4e00-\u9fff]*)\s*>/g)) {
-                const key = match[1].toLocaleLowerCase();
-                closings.set(key, (closings.get(key) || 0) + 1);
-            }
-            openings.forEach((item, key) => {
-                const paired = Math.min(item.count, closings.get(key) || 0);
-                if (!paired) return;
-                const total = map.get(key) || { name: item.name, count: 0 };
-                total.count += paired;
-                map.set(key, total);
-            });
         }
         return Array.from(map.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
     }
@@ -613,18 +586,22 @@ export function createSearchExportModule(deps) {
         return `<div class="ctb-export-tag-input"><input class="ctb-input" id="ctb-export-tags" placeholder="例如 content, options" value="${escapeHTML(ui.exportTags)}"><button type="button" class="ctb-text-action" data-action="scan-export-tags" title="扫描当前聊天中的标签">扫描标签</button></div>${picker}`;
     }
 
+    let entityDecoder;
     function cleanText(text) {
-        const textarea = doc.createElement('textarea');
-        let output = String(text ?? '').replace(/<!--[\s\S]*?-->/g, '').replace(/<(br|p|div|li|h[1-6])\b[^>]*>/gi, '\n').replace(/<[^>]+>/g, '');
-        textarea.innerHTML = output;
-        output = textarea.value;
-        return output.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+        let output = readingText(text);
+        if (output.includes('&')) {
+            entityDecoder ??= doc.createElement('textarea');
+            entityDecoder.innerHTML = output;
+            output = entityDecoder.value;
+            entityDecoder.textContent = '';
+        }
+        return output.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     }
 
     function exportRows() {
         const start = ui.exportStart === '' ? 0 : Number(ui.exportStart);
         const end = ui.exportEnd === '' ? Infinity : Number(ui.exportEnd);
-        const tags = parseTags(ui.exportTags);
+        const tags = new Set(parseTags(ui.exportTags).map(name => name.toLowerCase()));
         const rows = [];
         for (const row of iterateRows()) {
             const id = Number(row.id);
