@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.3.8
+// @version      1.3.9
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
@@ -15,7 +15,7 @@ import { createPostEditModule } from './post-edit.js';
 (function () {
     'use strict';
 
-    const VERSION = '1.3.8';
+    const VERSION = '1.3.9';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
@@ -53,6 +53,7 @@ import { createPostEditModule } from './post-edit.js';
 
     const PAGE_TIPS = Object.freeze({
         search: '替换后记得保存，关闭会丢弃暂存。',
+        cleanup: '清理会移除成对标签和里面的文字，保存后写入聊天。',
         json: '完整消息 JSON 只能查找，不能替换。',
         worldbook: '“模拟”看最近两层；“上轮触发”看酒馆实际命中的条目。',
         bookSetup: '先在酒馆全局开启用书，条目按聊天单独勾选。',
@@ -77,6 +78,7 @@ import { createPostEditModule } from './post-edit.js';
                 presetTransfer: true,
             },
             bookmarks: {},
+            cleanupPresets: [],
             ai: {
                 channels: [],
             },
@@ -184,6 +186,7 @@ import { createPostEditModule } from './post-edit.js';
             const validChannel = (id) => id === 'main' || next.ai.channels.some((channel) => channel.id === id);
             const postChannelId = String(stored.postEdit?.channelId || 'main');
             next.showQrIcon = stored.showQrIcon === true;
+            if (Array.isArray(stored.cleanupPresets)) next.cleanupPresets = stored.cleanupPresets;
             next.bindingBooks = stored.bindingBooks;
             next.postEdit.channelId = validChannel(postChannelId) ? postChannelId : 'main';
             next.postEdit.systemPrompt = typeof stored.postEdit?.systemPrompt === 'string' ? stored.postEdit.systemPrompt : next.postEdit.systemPrompt;
@@ -207,6 +210,7 @@ import { createPostEditModule } from './post-edit.js';
             const { channelId, systemPrompt, rules, presets } = settings.postEdit;
             context.extensionSettings[STORAGE_KEY] = {
                 showQrIcon: settings.showQrIcon,
+                cleanupPresets: settings.cleanupPresets,
                 ai: { channels: settings.ai.channels.map(normalizeSavedChannel).filter(Boolean) },
                 postEdit: { channelId, rules, presets: deepClone(presets),
                     ...(systemPrompt === defaultPostEditSystemPrompt() ? {} : { systemPrompt }) },
@@ -615,6 +619,7 @@ import { createPostEditModule } from './post-edit.js';
         prefix: PREFIX,
         maxResults: MAX_RESULTS,
         getSettings: () => settings,
+        saveSettings,
         getContext,
         getChat,
         messageId,

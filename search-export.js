@@ -2,7 +2,7 @@ import { messageTagName, pairedTags, searchRanges, readingText } from './message
 
 export function createSearchExportModule(deps) {
     const {
-        host, doc, prefix, maxResults, getSettings, getContext, getChat,
+        host, doc, prefix, maxResults, getSettings, saveSettings, getContext, getChat,
         messageId, messageName, messageText, setMessageText, isUserMessage,
         currentChatName, chatKey, collapseExtraBlankLines,
         escapeHTML, escapeXml, escapeRegex, escapeCss, saveChat,
@@ -25,6 +25,7 @@ export function createSearchExportModule(deps) {
     let userIdentityLoading = false;
     const ui = {
         query: '', replacement: '', scope: 'mes', searchTag: '', tagEnabled: false, regex: false, floor: '',
+        cleanupPreset: '', cleanupTags: [], cleanupInput: '', cleanupOptions: null,
         bookmarkEditing: false, bookmarkName: '', exportFilename: '',
         exportStart: '', exportEnd: '', exportTags: '', exportIncludeUser: false,
         exportShowName: true, exportShowFloor: false, exportClean: true,
@@ -85,6 +86,45 @@ export function createSearchExportModule(deps) {
         catch (error) { throw new Error(`正则语法错误：${error.message}`); }
     }
 
+    function storeCleanupPresets(presets, selected) {
+        const settings = getSettings();
+        const previous = settings.cleanupPresets;
+        settings.cleanupPresets = presets;
+        if (!saveSettings()) {
+            settings.cleanupPresets = previous;
+            return;
+        }
+        ui.cleanupPreset = selected;
+        renderPanel();
+        notify(selected ? '已保存清理方案' : '已删除清理方案', 'success');
+    }
+
+    async function saveCleanupPreset() {
+        if (!prepareCleanupTags()) return;
+        const selected = ui.cleanupPreset;
+        const result = await requestDialog({
+            kind: 'prompt', title: '保存清理方案', value: selected, confirmLabel: '保存',
+            label: selected ? '名称不变则更新，换名另存' : '名称',
+        });
+        if (result == null) return;
+        const name = result.trim();
+        if (!name) return notify('请填写名称', 'warning');
+        const presets = getSettings().cleanupPresets.slice();
+        const index = presets.findIndex(item => item.name === name);
+        if (index >= 0 && name !== selected) return notify('该名称已存在，请换个名称或先选中它再更新', 'warning');
+        presets[index < 0 ? presets.length : index] = { name, tags: ui.cleanupTags };
+        storeCleanupPresets(presets, name);
+    }
+
+    async function deleteCleanupPreset() {
+        const name = ui.cleanupPreset;
+        if (!name || !await requestDialog({
+            title: '删除清理方案', message: `确定删除“${name}”吗？聊天内容不受影响。`,
+            confirmLabel: '删除', danger: true,
+        })) return;
+        storeCleanupPresets(getSettings().cleanupPresets.filter(item => item.name !== name), '');
+    }
+
     function previewFor(text, start, length) {
         const source = String(text ?? '');
         const left = Math.max(0, start - 22);
@@ -132,6 +172,10 @@ export function createSearchExportModule(deps) {
     }
 
     function executeSearch({ preserveIndex = false, silent = false, replaced = null } = {}) {
+        if (ui.scope === 'cleanup') {
+            ui.cleanupOptions = null;
+            return renderPanel();
+        }
         const query = String(ui.query || '');
         const previousIndex = currentResultIndex;
         if (!preserveIndex && !replaced) resultLimit = resultBatchSize;
@@ -543,19 +587,93 @@ export function createSearchExportModule(deps) {
         return parts.join('\n\n');
     }
 
-    function collectPairedTagOptions() {
+    function collectPairedTagOptions(staged = false) {
         const ignored = new Set(['a', 'b', 'blockquote', 'body', 'code', 'details', 'div', 'em', 'head', 'html', 'i', 'li', 'ol', 'p', 'pre', 'script', 'small', 'span', 'strong', 'style', 'summary', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul']);
         const map = new Map();
         for (const row of iterateRows()) {
-            for (const { name } of pairedTags(row.text)) {
+            for (const { name } of pairedTags(staged ? fieldValue(row, 'mes') : row.text)) {
                 const key = name.toLowerCase();
-                if (ignored.has(key)) continue;
+                if (!staged && ignored.has(key)) continue;
                 const item = map.get(key) || { name, count: 0 };
                 item.count++;
                 map.set(key, item);
             }
         }
         return Array.from(map.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    }
+
+    function prepareCleanupTags() {
+        const names = ui.cleanupInput.split(/[\s,，、|]+/).filter(Boolean).map(messageTagName);
+        if (names.some(name => !name)) {
+            notify('只填标签名，用逗号或空格分开，例如 think, options', 'warning');
+            return false;
+        }
+        if (names.length) {
+            const selected = new Map();
+            for (const name of [...ui.cleanupTags, ...names]) selected.set(name.toLowerCase(), name);
+            ui.cleanupTags = [...selected.values()];
+            ui.cleanupInput = '';
+        }
+        if (ui.cleanupTags.length) return true;
+        notify('请先添加或勾选要清理的标签', 'warning');
+        return false;
+    }
+
+    function renderChosenTags() {
+        return ui.cleanupTags.map(tag => `<button type="button" class="ctb-clean-tag" data-action="remove-clean-tag" data-tag="${escapeHTML(tag)}" aria-label="移除 ${escapeHTML(tag)}"><span>${escapeHTML(tag)}</span><b aria-hidden="true">×</b></button>`).join('');
+    }
+
+    function syncCleanupTags() {
+        const row = getRoot().querySelector('.ctb-cleanup');
+        row.querySelector('.ctb-chosen-tags').innerHTML = renderChosenTags();
+        row.querySelector('input').value = ui.cleanupInput;
+        if (ui.cleanupOptions) {
+            const selected = tagSet(ui.cleanupTags);
+            getRoot().querySelectorAll('[data-cleanup-tag]').forEach(input => {
+                input.checked = selected.has(input.dataset.cleanupTag.toLowerCase());
+            });
+        }
+    }
+
+    async function previewCleanup() {
+        if (!prepareCleanupTags()) return;
+        const key = chatKey();
+        const names = tagSet(ui.cleanupTags);
+        const changes = [];
+        let count = 0;
+        for (const row of iterateRows()) {
+            const before = fieldValue(row, 'mes');
+            let cursor = 0, after = '';
+            for (const { start, end } of pairedTags(before, names, true)) {
+                if (start < cursor && end > cursor) {
+                    renderPanel();
+                    return notify(`第 ${row.id} 层的标签交叉闭合，请核对后再清理`, 'warning');
+                }
+                if (start < cursor) continue;
+                after += before.slice(cursor, start);
+                cursor = end;
+                count++;
+            }
+            if (cursor) changes.push({ rawIndex: row.rawIndex, message: row.raw, field: 'mes', before, after: after + before.slice(cursor) });
+        }
+        if (!changes.length) {
+            renderPanel();
+            return notify('没有找到选中的成对标签', 'info');
+        }
+        const ok = await requestDialog({
+            title: '预览清理',
+            message: '本次将清理 ' + changes.length + ' 层、' + count + ' 处。将移除标签及其全部内容：\n' + ui.cleanupTags.join('、') + '\n点击「保存修改」才会写入聊天。',
+            confirmLabel: '暂存清理', danger: true,
+        });
+        if (!ok) return;
+        const chat = getChat();
+        if (key !== chatKey() || changes.some(({ rawIndex, message, before }) =>
+            chat[rawIndex] !== message || fieldValue(chatRow(message, rawIndex), 'mes') !== before)) {
+            return notify('聊天内容已变化，请重新预览', 'warning');
+        }
+        if (!stageEntries(changes, '清理标签 ' + count + ' 处')) return;
+        ui.cleanupOptions = null;
+        renderPanel();
     }
 
     function scanExportTags() {
@@ -577,11 +695,21 @@ export function createSearchExportModule(deps) {
         if (input) input.value = ui.exportTags;
     }
 
+    function tagSet(tags) {
+        return new Set(tags.map(name => name.toLowerCase()));
+    }
+
+    function renderTagOptions(options, tags, kind) {
+        const selected = tagSet(tags);
+        return `<div class="ctb-export-tag-options">${options.length ? options.map(({ name, count }) =>
+            `<label class="ctb-export-tag-option"><input type="checkbox" data-${kind}-tag="${escapeHTML(name)}"${selected.has(name.toLowerCase()) ? ' checked' : ''}><span>${escapeHTML(name)}</span><small>${count} 处</small></label>`
+        ).join('') : '<div class="ctb-hint">未发现成对标签</div>'}</div>`;
+    }
+
     function renderExportTagSelector() {
-        const selected = new Set(parseTags(ui.exportTags).map((tag) => tag.toLocaleLowerCase()));
         const picker = ui.exportTagPickerOpen ? `<div class="ctb-export-tag-picker">
             <div class="ctb-export-tag-picker-head"><span>当前聊天中的成对标签</span><button type="button" class="ctb-button" data-action="close-export-tags">完成</button></div>
-            <div class="ctb-export-tag-options">${ui.exportTagOptions.length ? ui.exportTagOptions.map((item) => `<label class="ctb-export-tag-option"><input type="checkbox" data-export-tag="${escapeHTML(item.name)}"${selected.has(item.name.toLocaleLowerCase()) ? ' checked' : ''}><span>${escapeHTML(item.name)}</span><small>${item.count} 处</small></label>`).join('') : '<div class="ctb-hint">当前聊天没有扫描到成对标签；仍可在上方手动填写。</div>'}</div>
+            ${renderTagOptions(ui.exportTagOptions, parseTags(ui.exportTags), 'export')}
         </div>` : '';
         return `<div class="ctb-export-tag-input"><input class="ctb-input" id="ctb-export-tags" placeholder="例如 content, options" value="${escapeHTML(ui.exportTags)}"><button type="button" class="ctb-text-action" data-action="scan-export-tags" title="扫描当前聊天中的标签">扫描标签</button></div>${picker}`;
     }
@@ -601,7 +729,7 @@ export function createSearchExportModule(deps) {
     function exportRows() {
         const start = ui.exportStart === '' ? 0 : Number(ui.exportStart);
         const end = ui.exportEnd === '' ? Infinity : Number(ui.exportEnd);
-        const tags = new Set(parseTags(ui.exportTags).map(name => name.toLowerCase()));
+        const tags = tagSet(parseTags(ui.exportTags));
         const rows = [];
         for (const row of iterateRows()) {
             const id = Number(row.id);
@@ -744,6 +872,22 @@ export function createSearchExportModule(deps) {
         }).join('');
     }
 
+    function renderCleanup(disabled) {
+        const selected = ui.cleanupPreset;
+        const options = getSettings().cleanupPresets.map(({ name }) =>
+            `<option${name === selected ? ' selected' : ''} value="${escapeHTML(name)}">${escapeHTML(name)}</option>`).join('');
+        return `<div class="ctb-param-row ctb-preset-row">
+            <select class="ctb-input" id="ctb-cleanup-preset" aria-label="清理方案"${disabled}><option value="">清理方案…</option>${options}</select>
+            <button type="button" class="ctb-text-action" data-action="save-cleanup-preset"${disabled}>保存方案</button>
+            ${selected ? `<button type="button" class="ctb-text-action ctb-remove-rule" data-action="delete-cleanup-preset"${disabled}>删除</button>` : ''}
+        </div>
+        <div class="ctb-cleanup">
+            <div class="ctb-chosen-tags">${renderChosenTags()}</div>
+            <input id="ctb-clean-input" class="ctb-input ctb-value" aria-label="标签名" placeholder="输入标签名…" autocomplete="off" autocapitalize="off" spellcheck="false" value="${escapeHTML(ui.cleanupInput)}">
+            <button type="button" class="ctb-text-action" data-action="add-clean-tags"${disabled}>＋ 添加</button>
+        </div>${ui.cleanupOptions ? renderTagOptions(ui.cleanupOptions, ui.cleanupTags, 'cleanup') : ''}`;
+    }
+
     function renderSearchTab() {
         const bookmarkRows = currentBookmarks();
         const pendingCount = messageCount(dirtyChanges.values());
@@ -753,6 +897,7 @@ export function createSearchExportModule(deps) {
                 ${renderResultRows(0)}
             </div>` : lastSearchKey && lastSearchKey === searchKey() ? '<div class="ctb-results ctb-results-empty">没有找到匹配内容。</div>' : '';
         const canReplace = ui.scope === 'mes';
+        const cleanup = ui.scope === 'cleanup';
         const disabled = searchSaveState.saving ? ' disabled' : '';
         return `
             <section class="ctb-section">
@@ -771,30 +916,32 @@ export function createSearchExportModule(deps) {
                 <div class="ctb-scope-row">
                     <button type="button" class="ctb-scope${ui.scope === 'mes' ? ' is-active' : ''}" data-action="set-scope" data-scope="mes" aria-pressed="${ui.scope === 'mes'}">正文</button>
                     <button type="button" class="ctb-scope${ui.scope === 'json' ? ' is-active' : ''}" data-action="set-scope" data-scope="json" aria-pressed="${ui.scope === 'json'}">消息 JSON</button>
+                    <button type="button" class="ctb-scope${cleanup ? ' is-active' : ''}" data-action="set-scope" data-scope="cleanup" aria-pressed="${cleanup}">清理标签</button>
+                    ${cleanup ? `<button type="button" class="ctb-text-action ctb-clean-blanks" data-action="scan-clean-tags" aria-expanded="${!!ui.cleanupOptions}"${disabled}>${ui.cleanupOptions ? '完成' : '扫描标签'}</button>` : ''}
                     ${canReplace ? `<button type="button" class="ctb-text-action ctb-clean-blanks" data-action="remove-extra-blank-lines"${disabled} title="把正文中的三个及以上连续换行压缩成两个换行；修改只暂存，需另行保存">合并空行</button>
                     <button type="button" class="ctb-text-action" data-action="sync-current-user"${disabled}>更新用户</button>` : ''}
                 </div>
-                <div class="ctb-inline ctb-search-row">
+                ${cleanup ? renderCleanup(disabled) : `<div class="ctb-inline ctb-search-row">
                     <input class="ctb-input" id="ctb-query" placeholder="输入要查找的内容…" value="${escapeHTML(ui.query)}">
                     <label class="ctb-check"><input id="ctb-regex" type="checkbox"${ui.regex ? ' checked' : ''}> 正则</label>
                     ${canReplace ? `<label class="ctb-check"><input id="ctb-search-tag-enabled" type="checkbox"${ui.tagEnabled ? ' checked' : ''}> 限定标签</label>` : ''}
                     <button type="button" class="ctb-button ctb-primary" data-action="find"><i class="fa-solid fa-magnifying-glass"></i> 查找</button>
-                </div>
+                </div>`}
                 ${canReplace && ui.tagEnabled ? `<label class="ctb-search-tag"><span>标签名</span><input class="ctb-input" id="ctb-search-tag" placeholder="例如 content" value="${escapeXml(ui.searchTag)}"></label>` : ''}
                 ${results.length ? `<div class="ctb-inline ctb-nav-row">
                     <button type="button" class="ctb-icon-button" data-action="previous-result" title="上一条" aria-label="上一条"><i class="fa-solid fa-arrow-up"></i></button>
                     <button type="button" class="ctb-icon-button" data-action="next-result" title="下一条" aria-label="下一条"><i class="fa-solid fa-arrow-down"></i></button>
                     <span class="ctb-result-counter">${currentResultIndex + 1} / ${results.length}</span>
                 </div>` : ''}
-                ${canReplace ? `<div class="ctb-inline ctb-replace-row">
-                    <input class="ctb-input" id="ctb-replacement" placeholder="替换为（可以留空）" value="${escapeHTML(ui.replacement)}"${disabled}>
+                ${canReplace || cleanup ? `<div class="ctb-inline ctb-replace-row">
+                    ${cleanup ? `<button type="button" class="ctb-button ctb-primary" data-action="preview-cleanup"${disabled}>预览清理</button>` : `<input class="ctb-input" id="ctb-replacement" placeholder="替换为（可以留空）" value="${escapeHTML(ui.replacement)}"${disabled}>
                     <button type="button" class="ctb-button" data-action="replace-current"${disabled}>替换当前</button>
-                    <button type="button" class="ctb-button ctb-danger" data-action="replace-all"${disabled}>整体替换</button>
-                    <button type="button" class="ctb-button ctb-save" data-action="save-search-changes"${pendingCount ? disabled : ' disabled'}>${searchSaveState.saving ? '正在保存…' : `保存修改${pendingCount ? ` (${pendingCount})` : ''}`}</button>
+                    <button type="button" class="ctb-button ctb-danger" data-action="replace-all"${disabled}>整体替换</button>`}
+                    ${canReplace || pendingCount ? `<button type="button" class="ctb-button ctb-save" data-action="save-search-changes"${pendingCount ? disabled : ' disabled'}>${searchSaveState.saving ? '正在保存…' : `保存修改${pendingCount ? ` (${pendingCount})` : ''}`}</button>` : ''}
                 </div>` : ''}
                 ${searchSaveState.saving ? '<div class="ctb-save-progress"><span class="ctb-save-spinner"></span><span id="ctb-save-status">正在保存，请勿刷新页面。</span></div>'
-                    : pendingCount ? `<div class="ctb-staged-note">已暂存 ${pendingCount} 条消息，${canReplace ? '关闭工具箱会丢弃未保存的修改' : '请切回正文保存'}。</div>` : ''}
-                ${canReplace && lastUndo ? `<div class="ctb-undo-row"><span>可撤销：${escapeHTML(lastUndo.label)}</span><button type="button" class="ctb-button" data-action="undo">撤销上次</button></div>` : ''}
+                    : pendingCount && !cleanup ? `<div class="ctb-staged-note">已暂存 ${pendingCount} 条消息，${canReplace ? '关闭工具箱会丢弃未保存的修改' : '请切回正文保存'}。</div>` : ''}
+                ${ui.scope !== 'json' && lastUndo ? `<div class="ctb-undo-row"><span>可撤销：${escapeHTML(lastUndo.label)}</span><button type="button" class="ctb-button" data-action="undo">撤销上次</button></div>` : ''}
             </section>
             ${list}`;
     }
@@ -828,6 +975,7 @@ export function createSearchExportModule(deps) {
     function handleInput(target) {
         const id = target?.id;
         if (id === 'ctb-query') ui.query = target.value;
+        else if (id === 'ctb-clean-input') ui.cleanupInput = target.value;
         else if (id === 'ctb-search-tag') ui.searchTag = target.value;
         else if (id === 'ctb-replacement') ui.replacement = target.value;
         else if (id === 'ctb-floor') ui.floor = target.value;
@@ -842,9 +990,19 @@ export function createSearchExportModule(deps) {
 
     function handleChange(target) {
         const id = target?.id;
-        if (id === 'ctb-regex') ui.regex = target.checked;
-        else if (id === 'ctb-search-tag-enabled') {
-            ui.tagEnabled = target.checked;
+        if (id === 'ctb-cleanup-preset') {
+            const preset = getSettings().cleanupPresets.find(item => item.name === target.value);
+            ui.cleanupPreset = preset?.name || '';
+            ui.cleanupTags = preset?.tags || [];
+            ui.cleanupInput = '';
+            renderPanel();
+        } else if (target?.dataset?.cleanupTag !== undefined) {
+            const name = target.dataset.cleanupTag;
+            ui.cleanupTags = target.checked ? [...ui.cleanupTags, name] : ui.cleanupTags.filter(t => t.toLowerCase() !== name.toLowerCase());
+            getRoot().querySelector('.ctb-chosen-tags').innerHTML = renderChosenTags();
+        } else if (id === 'ctb-regex' || id === 'ctb-search-tag-enabled') {
+            if (id === 'ctb-regex') ui.regex = target.checked;
+            else ui.tagEnabled = target.checked;
             resetResults();
             renderPanel();
         }
@@ -860,6 +1018,18 @@ export function createSearchExportModule(deps) {
     async function handleAction(action, data = {}) {
         if (searchSaveState.saving) return true;
         switch (action) {
+            case 'save-cleanup-preset': await saveCleanupPreset(); return true;
+            case 'delete-cleanup-preset': await deleteCleanupPreset(); return true;
+            case 'add-clean-tags': if (prepareCleanupTags()) syncCleanupTags(); return true;
+            case 'remove-clean-tag':
+                ui.cleanupTags = ui.cleanupTags.filter(tag => tag !== data.tag);
+                syncCleanupTags();
+                return true;
+            case 'scan-clean-tags':
+                ui.cleanupOptions = ui.cleanupOptions ? null : collectPairedTagOptions(true);
+                renderPanel();
+                return true;
+            case 'preview-cleanup': await previewCleanup(); return true;
             case 'sync-current-user': await stageCurrentUser(); return true;
             case 'jump-floor': jumpToFloor(ui.floor); return true;
             case 'open-bookmark': ui.bookmarkEditing = true; ui.bookmarkName = ui.bookmarkName || (ui.floor !== '' ? `楼层 ${ui.floor}` : ''); renderPanel(); return true;
@@ -867,7 +1037,14 @@ export function createSearchExportModule(deps) {
             case 'save-bookmark': saveBookmark(); return true;
             case 'jump-bookmark': jumpToFloor(data.floor); return true;
             case 'remove-bookmark': removeBookmark(Number(data.bookmarkIndex)); return true;
-            case 'set-scope': if (ui.scope !== data.scope) { ui.scope = data.scope; resetResults(); renderPanel(); } return true;
+            case 'set-scope':
+                if (ui.scope !== data.scope) {
+                    ui.scope = data.scope;
+                    ui.cleanupOptions = null;
+                    resetResults();
+                    renderPanel();
+                }
+                return true;
             case 'remove-extra-blank-lines': if (ui.scope === 'mes') stageTextChanges(collapseExtraBlankLines, '去除多余空行'); return true;
             case 'find': executeSearch(); return true;
             case 'previous-result': selectResult(currentResultIndex - 1); return true;
@@ -886,6 +1063,11 @@ export function createSearchExportModule(deps) {
     }
 
     function handleKeydown(event) {
+        if (event.key === 'Enter' && event.target?.id === 'ctb-clean-input') {
+            event.preventDefault();
+            if (prepareCleanupTags()) syncCleanupTags();
+            return true;
+        }
         if (event.key !== 'Enter' || !['ctb-query', 'ctb-search-tag'].includes(event.target?.id)) return false;
         event.preventDefault();
         executeSearch();
@@ -894,12 +1076,13 @@ export function createSearchExportModule(deps) {
 
     function onPanelClosed() {
         dirtyChanges.clear();
+        ui.cleanupOptions = null;
         resetResults();
         if (lastUndo?.staged) lastUndo = null;
     }
 
     return {
-        tipKey: tab => tab === 'search' && ui.scope === 'json' ? 'json' : tab,
+        tipKey: tab => tab === 'search' && ui.scope !== 'mes' ? ui.scope : tab,
         renderTab: tab => tab === 'export' ? renderExportTab() : renderSearchTab(),
         handleInput,
         handleChange,

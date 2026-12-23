@@ -24,7 +24,7 @@ export function messageTagName(value) {
     return /^[A-Za-z_\u4e00-\u9fff][\w:.\-\u4e00-\u9fff]*$/.test(name) ? name : '';
 }
 
-export function pairedTags(text, wanted) {
+export function pairedTags(text, wanted, includeTags = false) {
     const stacks = new Map();
     const pairs = [];
     for (const match of text.matchAll(token)) {
@@ -34,10 +34,10 @@ export function pairedTags(text, wanted) {
         let stack = stacks.get(key);
         if (match[1]) {
             const open = stack?.pop();
-            if (open) open.end = match.index;
+            if (open) open.end = includeTags ? match.index + match[0].length : match.index;
         } else if (!/\/\s*>$/.test(match[0])) {
             if (!stack) stacks.set(key, stack = []);
-            const open = { name: match[2], start: match.index + match[0].length };
+            const open = { name: match[2], start: includeTags ? match.index : match.index + match[0].length };
             stack.push(open);
             pairs.push(open);
         }

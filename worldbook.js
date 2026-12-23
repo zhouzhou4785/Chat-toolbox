@@ -433,7 +433,7 @@ export function createWorldbookModule(deps) {
             title: '刷新世界书', message: `重新读取“${name}”并放弃这本书未保存的修改？`,
             confirmLabel: '放弃并刷新', danger: true,
         })) return;
-        if (right) return loadWorldbookCompareTarget(name, pending);
+        if (worldbookCompareOpen) return loadComparisonBook(name, right ? 'right' : 'left', pending);
         return loadWorldbookManager({ force: true, book: name, discard: pending });
     }
 
@@ -450,8 +450,7 @@ export function createWorldbookModule(deps) {
 
     async function loadWorldbookManager({ force = false, book = '', discard = false, contextKey = currentWorldbookContextKey() } = {}) {
         if (worldbookLoading || worldbookSaving || worldbookCompareLoading) return;
-        stageWorldbookDraft();
-        worldbookSimulation = null;
+        if (!discard) stageWorldbookDraft();
         if (worldbookLoadScheduledContextKey === contextKey) worldbookLoadScheduledContextKey = '';
         worldbookLoading = true;
         renderPanel();
@@ -812,33 +811,30 @@ export function createWorldbookModule(deps) {
         return rows;
     }
 
-    async function loadWorldbookCompareTarget(name, discard = false) {
-        stageWorldbookDraft();
-        const target = String(name || '').trim();
-        if (!target || target === worldbookBook) {
-            worldbookCompareTarget = worldbookBooks.find((book) => book !== worldbookBook) || '';
-        } else {
-            worldbookCompareTarget = target;
-        }
-        if (!worldbookCompareTarget) {
-            worldbookCompareDocument = null;
-            worldbookCompareEntries = [];
-            renderPanel();
-            return false;
-        }
+    async function loadComparisonBook(name, side = 'right', discard = false) {
+        if (!name) return false;
         worldbookCompareLoading = true;
-        worldbookVisibleLimit = 120;
         renderPanel();
         try {
-            const loaded = await readBook(worldbookCompareTarget, true, discard);
-            worldbookCompareDocument = loaded.document;
-            worldbookCompareEntries = loaded.records;
+            const loaded = await readBook(name, true, discard);
+            // 成功后才处理正在切换的那一侧。另一侧的编辑不暂存、不关闭。
+            if (draftEntry?.side === side) {
+                if (side === 'right' && name !== worldbookCompareTarget) stageWorldbookDraft();
+                else draftEntry = null;
+            }
+            if (side === 'right') {
+                worldbookCompareTarget = name;
+                worldbookCompareDocument = loaded.document;
+                worldbookCompareEntries = loaded.records;
+            } else {
+                worldbookDocument = loaded.document;
+                worldbookEntries = loaded.records;
+                worldbookSelected.clear();
+                worldbookSimulation = null;
+            }
+            worldbookVisibleLimit = 120;
             return true;
         } catch (error) {
-            if (!discard) {
-                worldbookCompareDocument = null;
-                worldbookCompareEntries = [];
-            }
             notify(`读取对比世界书失败：${error.message}`, 'error');
             return false;
         } finally {
@@ -859,7 +855,7 @@ export function createWorldbookModule(deps) {
         stageWorldbookDraft();
         draftEntry = null;
         worldbookCompareOpen = true;
-        await loadWorldbookCompareTarget(worldbookCompareTarget);
+        await loadComparisonBook(worldbookCompareTarget);
     }
 
     function worldbookCompareRecord(side, uid) {
@@ -1344,10 +1340,15 @@ export function createWorldbookModule(deps) {
         if (!worldbookCompareOpen) return '';
         const targetOptions = bookOptions(worldbookCompareTarget, worldbookBook);
         const rows = worldbookCompareLoading ? [] : worldbookCompareRows();
+        const visibleRows = rows.slice(0, worldbookVisibleLimit);
+        // 换书后同名差异可能消失，但未完成的编辑仍应能取消或保存。
+        const openDraft = !worldbookCompareLoading && draftEntry?.side
+            && !visibleRows.some(row => row[draftEntry.side] === draftEntry.record)
+            ? renderWorldbookCompareSide(draftEntry.record, draftEntry.side) : '';
         const content = worldbookCompareLoading
             ? '<div class="ctb-world-empty"><span class="ctb-save-spinner"></span> 正在读取并比较世界书…</div>'
             : rows.length
-                ? rows.slice(0, worldbookVisibleLimit).map((row) => {
+                ? visibleRows.map((row) => {
                     const highlighted = renderTextDifference(row.left.raw?.content, row.right.raw?.content, escapeHTML);
                     return `<div class="ctb-preset-compare-row ctb-worldbook-compare-row">
                     <div class="ctb-preset-compare-title ctb-worldbook-compare-title">
@@ -1364,7 +1365,7 @@ export function createWorldbookModule(deps) {
                 : '<div class="ctb-readonly-note">两本世界书没有名称相同但内容或设置不同的条目。</div>';
         return `<div class="ctb-worldbook-compare-panel">
             <div class="ctb-inline ctb-worldbook-compare-toolbar"><strong>双世界书对比</strong><span>左侧：${escapeHTML(worldbookBook)}</span><select class="ctb-input" id="ctb-worldbook-compare-target">${targetOptions || '<option value="">没有其他世界书</option>'}</select><button type="button" class="ctb-button" data-action="refresh-worldbook-compare"${worldbookCompareTarget && !worldbookCompareLoading ? '' : ' disabled'}>刷新对比</button></div>
-            <div class="ctb-preset-compare-list ctb-worldbook-compare-list" data-ctb-scroll-key="worldbook-compare-list">${content}${rows.length > worldbookVisibleLimit ? `<button type="button" class="ctb-list-more" data-action="more-worldbook-entries">显示更多差异（共 ${rows.length} 条）</button>` : ''}</div>
+            <div class="ctb-preset-compare-list ctb-worldbook-compare-list" data-ctb-scroll-key="worldbook-compare-list">${openDraft}${content}${rows.length > worldbookVisibleLimit ? `<button type="button" class="ctb-list-more" data-action="more-worldbook-entries">显示更多差异（共 ${rows.length} 条）</button>` : ''}</div>
         </div>`;
     }
 
@@ -1561,7 +1562,7 @@ export function createWorldbookModule(deps) {
         } else if (id === 'ctb-worldbook-book') {
             await loadWorldbookManager({ book: target.value });
         } else if (id === 'ctb-worldbook-compare-target') {
-            await loadWorldbookCompareTarget(target.value);
+            await loadComparisonBook(target.value);
         } else return updateDraftField(target, true);
         return true;
     }

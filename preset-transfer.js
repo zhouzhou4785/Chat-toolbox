@@ -23,7 +23,8 @@ export function createPresetTransferModule(deps) {
     const presetTransferPendingDocuments = new Map();
     // 仅为暂存过正文的条目保留首次编辑前的字符串引用。
     const savedContents = new Map();
-    const movedPresets = new Set();
+    // 来源预设必须等它的全部移动目标写入成功后才能落盘。
+    const moveTargets = new Map();
 
     function getPresetTransferManager() {
         const context = getContext();
@@ -250,7 +251,8 @@ export function createPresetTransferModule(deps) {
     async function savePresetTransferDocument(manager, name, document) {
         if (typeof manager.savePreset !== 'function') throw new Error('当前预设管理器不支持保存');
         const next = deepClone(document);
-        await manager.savePreset(name, next, { skipUpdate: true });
+        const saved = await manager.savePreset(name, next, { skipUpdate: true });
+        if (saved === false) throw new Error(`预设“${name}”未保存`);
         const list = manager.getPresetList?.('openai') || {};
         const names = list.preset_names || [];
         const index = Array.isArray(names) ? names.indexOf(name) : names[name];
@@ -281,6 +283,24 @@ export function createPresetTransferModule(deps) {
         }
     }
 
+    function writeOrder(names) {
+        const ordered = new Set();
+        function visit(name) {
+            if (ordered.has(name)) return;
+            for (const target of moveTargets.get(name) || []) visit(target);
+            ordered.add(name);
+        }
+        for (const name of names) visit(name);
+        return ordered;
+    }
+
+    function clearPendingPreset(name) {
+        presetTransferPendingDocuments.delete(name);
+        savedContents.delete(name);
+        moveTargets.delete(name);
+        for (const targets of moveTargets.values()) targets.delete(name);
+    }
+
     async function savePendingPresetDocuments() {
         if (presetTransferSaving) return false;
         if (!presetTransferPendingDocuments.size) return true;
@@ -289,7 +309,9 @@ export function createPresetTransferModule(deps) {
         renderPanel();
         try {
             const manager = getPresetTransferManager();
-            for (const [name, document] of [...presetTransferPendingDocuments.entries()]) {
+            const batch = new Map(presetTransferPendingDocuments);
+            for (const name of writeOrder(batch.keys())) {
+                const document = batch.get(name);
                 const verified = await savePresetTransferDocument(manager, name, document);
                 if (presetTransferPendingDocuments.get(name) !== document) {
                     const originals = savedContents.get(name);
@@ -298,9 +320,7 @@ export function createPresetTransferModule(deps) {
                     }
                     continue;
                 }
-                savedContents.delete(name);
-                movedPresets.delete(name);
-                presetTransferPendingDocuments.delete(name);
+                clearPendingPreset(name);
                 if (name === presetTransferSource) {
                     presetTransferSourceEntries = presetTransferRecords(verified);
                 }
@@ -329,8 +349,12 @@ export function createPresetTransferModule(deps) {
         const changed = [presetTransferSource, presetTransferTarget].filter(name => name &&
             (presetTransferPendingDocuments.has(name) || (presetTransferDraft?.presetName === name && draftChanged())));
         // 跨预设移动的新增和删除必须一起放弃，即使另一侧已切走。
-        if (changed.some(name => movedPresets.has(name))) {
-            for (const name of movedPresets) if (!changed.includes(name)) changed.push(name);
+        for (const name of changed) {
+            for (const [source, targets] of moveTargets) {
+                if (source !== name && !targets.has(name)) continue;
+                if (!changed.includes(source)) changed.push(source);
+                for (const target of targets) if (!changed.includes(target)) changed.push(target);
+            }
         }
         if (changed.length && !await requestDialog({
             title: '刷新预设', message: `重新读取并放弃以下预设未保存的修改？\n${changed.join('、')}`,
@@ -373,13 +397,7 @@ export function createPresetTransferModule(deps) {
             if (revision !== presetTransferLoadRevision) return;
             const sourceEntries = presetTransferRecords(source);
             const targetEntries = target ? presetTransferRecords(target) : [];
-            if (refresh) {
-                for (const name of discard) {
-                    movedPresets.delete(name);
-                    presetTransferPendingDocuments.delete(name);
-                    savedContents.delete(name);
-                }
-            }
+            for (const name of discard) clearPendingPreset(name);
             presetTransferSourceEntries = sourceEntries;
             presetTransferTargetEntries = targetEntries;
             resetPresetSelection();
@@ -460,7 +478,7 @@ export function createPresetTransferModule(deps) {
     }
 
     async function transferPresetEntries(mode) {
-        if (presetTransferLoading || !(await stageOpenPresetDraft())) return;
+        if (presetTransferSaving || presetTransferLoading || !(await stageOpenPresetDraft())) return;
         const selected = presetSelectedRecords();
         if (!selected.length) return notify('请先勾选要处理的预设条目', 'warning');
         const single = presetTransferModeValue === 'single';
@@ -469,6 +487,9 @@ export function createPresetTransferModule(deps) {
         if (!target || (!single && target === source)) return notify('请选择不同的目标预设', 'warning');
         const revision = presetTransferLoadRevision;
         const moving = mode === 'move';
+        if (moving && !single && writeOrder([target]).has(source)) {
+            return notify('请先保存已暂存的移动，再向原预设移回条目。', 'info');
+        }
         const label = moving ? '移动' : '复制';
         const anchor = presetAnchorForOperation();
         if (anchor.kind === 'after' && !anchor.anchorId) return notify('没有可用的参照条目，请选择列表开头', 'warning');
@@ -490,11 +511,9 @@ export function createPresetTransferModule(deps) {
             }
             stagePresetDocument(target, destination);
             if (original) {
-                // 先写入目标，再移除来源。原预设已有暂存时也保持这个顺序。
-                presetTransferPendingDocuments.delete(source);
                 stagePresetDocument(source, original);
-                movedPresets.add(source);
-                movedPresets.add(target);
+                if (!moveTargets.has(source)) moveTargets.set(source, new Set());
+                moveTargets.get(source).add(target);
             }
             resetPresetSelection();
             notify(`已暂存${label} ${selected.length} 个条目`, 'success');
@@ -519,7 +538,7 @@ export function createPresetTransferModule(deps) {
             confirmLabel: '删除',
             danger: true,
         });
-        if (!confirmed || presetTransferLoading) return;
+        if (!confirmed || presetTransferLoading || presetTransferSaving) return;
         const revision = presetTransferLoadRevision;
         presetTransferLoading = true;
         try {
@@ -649,7 +668,7 @@ export function createPresetTransferModule(deps) {
         rootEl.querySelectorAll('[data-preset-bulk-action]').forEach((button) => {
             let disabled = count === 0;
             if (button.dataset.ctbNeedsTarget === 'true') disabled = disabled || !presetTransferTarget;
-            button.disabled = disabled || presetTransferLoading;
+            button.disabled = disabled || presetTransferLoading || presetTransferSaving;
         });
         if (presetTransferModeValue === 'single' && presetTransferAnchor.kind === 'after') {
             const placement = rootEl.querySelector('.ctb-preset-placement');
@@ -751,9 +770,10 @@ export function createPresetTransferModule(deps) {
             const highlighted = renderTextDifference(row.left.content, row.right.content, escapeHTML);
             return `<div class="ctb-preset-compare-row"><div class="ctb-preset-compare-title"><span>${escapeHTML(row.differences.join('、'))}</span><strong>${escapeHTML(row.name)}</strong></div>${renderCompareSide(row.left, 'source', highlighted.left, row)}${renderCompareSide(row.right, 'target', highlighted.right, row)}</div>`;
         }).join('') : '<div class="ctb-readonly-note">两个预设没有名称相同但正文、角色或启用状态不同的条目。</div>'}${compareRows.length > presetTransferVisibleLimit ? '<button type="button" class="ctb-list-more" data-action="more-preset-transfer-entries">显示更多差异</button>' : ''}</div>` : '';
+        const canTransfer = presetTransferSelected.size && !presetTransferLoading && !presetTransferSaving;
         const transferControls = mode === 'dual'
-            ? `<button type="button" class="ctb-button ctb-primary" data-preset-bulk-action="copy" data-ctb-needs-target="true" data-action="copy-preset-entries"${presetTransferSelected.size && presetTransferTarget && !presetTransferLoading ? '' : ' disabled'}>复制到目标</button><button type="button" class="ctb-button" data-preset-bulk-action="move" data-ctb-needs-target="true" data-action="move-preset-entries"${presetTransferSelected.size && presetTransferTarget && !presetTransferLoading ? '' : ' disabled'}>移动到目标</button>`
-            : `<button type="button" class="ctb-button ctb-primary" data-preset-bulk-action="copy" data-action="copy-preset-entries"${presetTransferSelected.size && !presetTransferLoading ? '' : ' disabled'}>复制到所选位置</button><button type="button" class="ctb-button" data-preset-bulk-action="move" data-action="move-preset-entries"${presetTransferSelected.size && !presetTransferLoading ? '' : ' disabled'}>移动到所选位置</button>`;
+            ? `<button type="button" class="ctb-button ctb-primary" data-preset-bulk-action="copy" data-ctb-needs-target="true" data-action="copy-preset-entries"${canTransfer && presetTransferTarget ? '' : ' disabled'}>复制到目标</button><button type="button" class="ctb-button" data-preset-bulk-action="move" data-ctb-needs-target="true" data-action="move-preset-entries"${canTransfer && presetTransferTarget ? '' : ' disabled'}>移动到目标</button>`
+            : `<button type="button" class="ctb-button ctb-primary" data-preset-bulk-action="copy" data-action="copy-preset-entries"${canTransfer ? '' : ' disabled'}>复制到所选位置</button><button type="button" class="ctb-button" data-preset-bulk-action="move" data-action="move-preset-entries"${canTransfer ? '' : ' disabled'}>移动到所选位置</button>`;
         const renderColumn = (side, label, options, entries) => {
             const rows = comparing ? [] : filterEntries(entries);
             const count = loadMode === 'enabled' ? `${rows.length} / ${entries.length} 条` : `${rows.length} 条`;
@@ -767,7 +787,7 @@ export function createPresetTransferModule(deps) {
             ${renderColumn('source', mode === 'single' ? '当前预设' : '来源预设', sourceOptions, presetTransferSourceEntries)}
             ${mode === 'dual' ? renderColumn('target', '目标预设', targetOptions, presetTransferTargetEntries) : ''}
         </section>`;
-        const presetActions = comparing ? '' : `<section class="ctb-section ctb-preset-actions"${presetTransferSelected.size ? '' : ' hidden'}><div class="ctb-inline ctb-manager-toolbar"><span>已选 <span data-preset-selection-count>${presetTransferSelected.size}</span> 条</span>${transferControls}<button type="button" class="ctb-button ctb-danger" data-preset-bulk-action="delete" data-action="delete-preset-entries"${presetTransferSelected.size && !presetTransferLoading ? '' : ' disabled'}>批量删除</button></div>${renderPresetPlacementControls()}</section>`;
+        const presetActions = comparing ? '' : `<section class="ctb-section ctb-preset-actions"${presetTransferSelected.size ? '' : ' hidden'}><div class="ctb-inline ctb-manager-toolbar"><span>已选 <span data-preset-selection-count>${presetTransferSelected.size}</span> 条</span>${transferControls}<button type="button" class="ctb-button ctb-danger" data-preset-bulk-action="delete" data-action="delete-preset-entries"${canTransfer ? '' : ' disabled'}>批量删除</button></div>${renderPresetPlacementControls()}</section>`;
         const dirty = draftChanged();
         const hasPending = presetTransferPendingDocuments.size > 0 || dirty;
         const saveStatus = saveStatusText(dirty);
@@ -797,7 +817,7 @@ export function createPresetTransferModule(deps) {
         presetTransferLoading = false;
         presetTransferPendingDocuments.clear();
         savedContents.clear();
-        movedPresets.clear();
+        moveTargets.clear();
         presetTransferDraft = null;
         presetTransferSourceEntries = [];
         presetTransferTargetEntries = [];

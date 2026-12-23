@@ -24,8 +24,15 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         return binding?.book && binding.book === getSettings().bindingBooks?.[slot] ? binding : null;
     }
 
+    let worldInfo;
     async function globalBooks() {
-        return (await worldInfoModule()).selected_world_info;
+        worldInfo ??= await worldInfoModule();
+        return worldInfo.selected_world_info;
+    }
+
+    function activeBinding(slot) {
+        const saved = currentBinding(slot);
+        return saved && worldInfo?.selected_world_info.includes(saved.book) ? saved : null;
     }
 
     function personaBody(records, selected) {
@@ -52,7 +59,7 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
     }
 
     function readPersona() {
-        if (!prepared || !sameBinding(prepared.binding, currentBinding('persona')) || prepared.chat !== currentChat()) return '';
+        if (!prepared || !sameBinding(prepared.binding, activeBinding('persona')) || prepared.chat !== currentChat()) return '';
         return formatPersona(prepared.body);
     }
 
@@ -61,10 +68,11 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         const ticket = ++revision;
         const binding = currentBinding('persona');
         prepared = null;
-        if (!binding?.book || !binding.uids?.length) return;
+        if (!binding && !currentBinding('family')) return;
         const chat = currentChat();
         try {
-            if (!(await globalBooks()).includes(binding.book) || ticket !== revision) return;
+            if (!worldInfo) await globalBooks();
+            if (!binding?.uids?.length || ticket !== revision || !worldInfo.selected_world_info.includes(binding.book)) return;
             const data = updated ?? await getContext().loadWorldInfo(binding.book);
             if (ticket !== revision || !sameBinding(binding, currentBinding('persona')) || chat !== currentChat()) return;
             if (!data?.entries) throw new Error('无法读取人设世界书');
@@ -77,22 +85,22 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
     }
 
     function preview(book, records, selected) {
-        if (currentBinding('persona')?.book !== book) return null;
+        if (activeBinding('persona')?.book !== book) return null;
         return { text: formatPersona(personaBody(records, selected)), ready: hasMarker() };
     }
 
     function switches() {
         const byBook = new Map();
         for (const slot of Object.keys(slots)) {
-            const value = currentBinding(slot);
+            const value = activeBinding(slot);
             if (value?.book && Array.isArray(value.uids)) byBook.set(value.book, new Set(value.uids.map(String)));
         }
         return byBook;
     }
 
     function apply({ globalLore }) {
-        const persona = currentBinding('persona');
-        const family = currentBinding('family');
+        const persona = activeBinding('persona');
+        const family = activeBinding('family');
         if ((!persona && !family) || !globalLore) return;
         const enabled = family && new Set(family.uids.map(String));
         for (const entry of globalLore) {
@@ -110,12 +118,12 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
 
     // 酒馆每轮递归都会发出扫描事件；只改最后一轮用于组装提示词的 Map。
     async function combineFamily({ state, activated }) {
-        const family = currentBinding('family');
+        const family = activeBinding('family');
         const entries = activated?.entries;
         if (!family || !entries?.size) return;
         if (state.next) {
             const { world_info_max_recursion_steps: limit } = await worldInfoModule();
-            if (!limit || state.loopCount < limit || family !== currentBinding('family')) return;
+            if (!limit || state.loopCount < limit || family !== activeBinding('family')) return;
         }
         const selected = new Set(family.uids.map(String));
         const matches = [];
@@ -218,18 +226,19 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         return context.getCurrentChatId?.() ?? context.chatId;
     }
 
+    function bindingRow(slot, books) {
+        const book = getSettings().bindingBooks?.[slot] || '';
+        const binding = currentBinding(slot);
+        return { slot, title: slots[slot], book, available: books.includes(book), active: !!binding, selected: new Set(binding?.uids || []) };
+    }
+
     async function open() {
         if (!disconnect) return notify('酒馆未提供世界书加载事件，无法使用聊天绑定', 'warning');
         const chat = currentChat();
         if (!chat || !getContext().chatMetadata) return notify('请先打开一份聊天记录', 'warning');
         const books = await globalBooks();
         if (chat !== currentChat()) return;
-        const defaults = getSettings().bindingBooks || {};
-        const rows = Object.entries(slots).map(([slot, title]) => {
-            const book = books.includes(defaults[slot]) ? defaults[slot] : '';
-            const binding = book && currentBinding(slot);
-            return { slot, title, book, active: Boolean(binding), selected: new Set(binding?.uids || []) };
-        });
+        const rows = Object.keys(slots).map(slot => bindingRow(slot, books));
         editor = { chat, rows, books: [...new Set(books)] };
         if (!rows.some(row => row.book)) editor.setup = {};
         renderPanel();
@@ -246,12 +255,7 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
             settings.bindingBooks = previous;
             return;
         }
-        for (const row of editor.rows) {
-            const book = names[row.slot] || '';
-            if (row.book === book) continue;
-            const binding = currentBinding(row.slot);
-            Object.assign(row, { book, active: Boolean(binding), selected: new Set(binding?.uids || []), entries: null });
-        }
+        editor.rows = editor.rows.map(row => row.book === (names[row.slot] || '') ? row : bindingRow(row.slot, editor.books));
         editor.setup = null;
         changed();
         return preparePersona();
@@ -263,7 +267,9 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
             <div class="ctb-inline"><button type="button" class="ctb-button" data-action="binding-back">返回</button><strong>全局用书</strong></div>
             ${rows.map(({ slot, title }) => `<label class="ctb-inline ctb-bind-book"><strong>${title}</strong>
                 <select class="ctb-input" aria-label="${title}世界书" data-book-slot="${slot}">
-                    <option value="">选择世界书</option>${books.map(book => `<option value="${escapeHTML(book)}"${setup[slot] === book ? ' selected' : ''}>${escapeHTML(book)}</option>`).join('')}
+                    <option value="">选择世界书</option>
+                ${setup[slot] && !books.includes(setup[slot]) ? `<option disabled selected value="${escapeHTML(setup[slot])}">${escapeHTML(setup[slot])}（未启用）</option>` : ''}
+                ${books.map(book => `<option value="${escapeHTML(book)}"${setup[slot] === book ? ' selected' : ''}>${escapeHTML(book)}</option>`).join('')}
                 </select></label>`).join('')}
             <div class="ctb-inline"><button type="button" class="ctb-button ctb-save" data-action="binding-books-save">保存用书</button></div>
         </section>`;
@@ -271,7 +277,7 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
 
     async function readSwitches() {
         const draft = editor;
-        const rows = draft.rows.filter(row => row.book);
+        const rows = draft.rows.filter(row => row.available);
         if (!rows.length) return notify('请先选择世界书', 'info');
         if (new Set(rows.map(row => row.book)).size !== rows.length) return notify('人设和家人请选择不同的世界书', 'warning');
         draft.busy = true;
@@ -324,8 +330,11 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         const bindings = {};
         for (const row of draft.rows) {
             if (unbind || !row.active) continue;
-            if (!row.book) return notify('请选择' + row.title + '世界书', 'warning');
-            if (!draft.books.includes(row.book)) return notify('请先在酒馆全局启用“' + row.book + '”', 'warning');
+            if (!row.available) {
+                // 停用不是解绑，保存另一栏时保留当前聊天的原选择。
+                if (previous?.[row.slot]?.book === row.book) bindings[row.slot] = previous[row.slot];
+                continue;
+            }
             bindings[row.slot] = { book: row.book, uids: [...row.selected] };
         }
         if (bindings.persona && bindings.persona.book === bindings.family?.book) return notify('人设和家人请选择不同的世界书', 'warning');
@@ -344,7 +353,7 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
         if (editor !== draft) return;
         editor = null;
         changed();
-        if (bindings.persona?.uids.length && !hasMarker()) {
+        if (bindings.persona?.uids.length && draft.books.includes(bindings.persona.book) && !hasMarker()) {
             return notify('绑定已保存。请在「聊天绑定」点“插入人设宏”，否则人设不会发送。', 'warning');
         }
         notify(metadata[key] ? '已保存本聊天的绑定' : '已恢复全局开关', 'success');
@@ -356,7 +365,7 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
             draft.assembly = null;
             return renderPanel();
         }
-        const active = draft.rows.filter(row => row.active && row.book);
+        const active = draft.rows.filter(row => row.active && row.available);
         if (active.length === 2 && active[0].book === active[1].book) return notify('人设和家人请选择不同的世界书', 'warning');
         const isCurrent = () => editor === draft && draft.chat === currentChat();
         draft.busy = true;
@@ -368,8 +377,7 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
                 const title = persona ? '人设 · 用户描述' : '家人 · 角色定义后 300 · 最近 2 层模拟';
                 let text = '';
                 let note = '';
-                if (!draft.books.includes(row.book)) note = '世界书未全局开启';
-                else if (row.selected.size) {
+                if (row.selected.size) {
                     const records = await getEntries(row.book);
                     if (!isCurrent()) return;
                     if (persona) {
@@ -410,20 +418,20 @@ export function createWorldbookBindings(deps, getEntries, changed, sortRecords, 
             <button class="ctb-button" type="button" data-action="binding-back">返回</button>
             <strong>聊天绑定</strong><span>${escapeHTML(chat)}</span>
             <button class="ctb-button" type="button" data-action="binding-books" aria-label="更换用书" title="更换用书">更换用书</button>
-            <button class="ctb-button ctb-primary-soft" type="button" data-action="binding-assembly" aria-expanded="${Boolean(assembly)}" ${busy || !rows.some(row => row.active) ? 'disabled' : ''}>${assembly ? '收起预览' : '组装预览'}</button>
+            <button class="ctb-button ctb-primary-soft" type="button" data-action="binding-assembly" aria-expanded="${Boolean(assembly)}" ${busy || !rows.some(row => row.active && row.available) ? 'disabled' : ''}>${assembly ? '收起预览' : '组装预览'}</button>
           </div>
-          ${rows.filter(row => row.book).map(row => `<div class="ctb-binding" data-slot="${row.slot}">
+          ${rows.filter(row => row.book).map(row => `<div class="ctb-binding${row.available ? '' : ' is-unavailable'}" data-slot="${row.slot}">
             <div class="ctb-inline">
-            <label class="ctb-check"><input type="checkbox" aria-label="绑定${row.title}" data-book-slot="${row.slot}" ${row.active ? 'checked' : ''} ${!row.book || busy ? 'disabled' : ''}>${row.title}</label>
+            <label class="ctb-check"><input type="checkbox" aria-label="绑定${row.title}" data-book-slot="${row.slot}" ${row.active ? 'checked' : ''} ${!row.available || busy ? 'disabled' : ''}>${row.title}</label>
             <span class="ctb-binding-name" title="${escapeHTML(row.book)}">${escapeHTML(row.book)}</span>
-            <button type="button" class="ctb-button" aria-label="选择${row.title}条目" data-action="binding-pick" data-slot="${row.slot}" ${!row.book || busy ? 'disabled' : ''}><span>${row.active ? '已选 ' + row.selected.size + ' 条' : '选择条目'}</span> ›</button></div>
+            <button type="button" class="ctb-button" aria-label="选择${row.title}条目" data-action="binding-pick" data-slot="${row.slot}" ${!row.available || busy ? 'disabled' : ''}><span>${!row.available ? '未启用' : row.active ? '已选 ' + row.selected.size + ' 条' : '选择条目'}</span>${row.available ? ' ›' : ''}</button></div>
           </div>`).join('')}
-          ${rows[0].book && !hasMarker() ? `<div class="ctb-inline ctb-binding-setup">
+          ${rows[0].available && !hasMarker() ? `<div class="ctb-inline ctb-binding-setup">
               <span>在当前用户的 Persona Description 末尾添加 <code>${marker}</code></span>
               <button type="button" class="ctb-button" data-action="binding-insert">插入人设宏</button>
           </div>` : ''}
           ${assembly ? assembly.map(renderAssembly).join('') : ''}
-          <div class="ctb-inline ctb-bind-footer"><button type="button" class="ctb-button" data-action="binding-read" ${busy ? 'disabled' : ''}>读取当前开关</button>${getContext().chatMetadata[key] ? '<button type="button" class="ctb-button" data-action="binding-remove">解除绑定</button>' : ''}<button type="button" class="ctb-button ctb-save" data-action="binding-save" ${busy ? 'disabled' : ''}>${busy ? '处理中…' : '保存绑定'}</button></div>
+          <div class="ctb-inline ctb-bind-footer"><button type="button" class="ctb-button" data-action="binding-read" ${busy || !rows.some(row => row.available) ? 'disabled' : ''}>读取当前开关</button>${getContext().chatMetadata[key] ? '<button type="button" class="ctb-button" data-action="binding-remove">解除绑定</button>' : ''}<button type="button" class="ctb-button ctb-save" data-action="binding-save" ${busy ? 'disabled' : ''}>${busy ? '处理中…' : '保存绑定'}</button></div>
         </section>`;
     }
 
