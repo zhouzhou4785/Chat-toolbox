@@ -13,7 +13,7 @@ export function activeSwipeIndex(message) {
 
 export function createSearchExportModule(deps) {
     const {
-        host, doc, prefix, maxResults, getSettings, saveSettings, getContext, getChat,
+        host, doc, prefix, maxResults, getSettings, getContext, getChat,
         messageId, messageName, messageText, setMessageText, isUserMessage,
         currentChatName, chatKey, collapseExtraBlankLines,
         escapeHTML, escapeXml, escapeRegex, escapeCss, saveChat,
@@ -34,11 +34,9 @@ export function createSearchExportModule(deps) {
     let searchSaveState = { saving: false, phase: '', startedAt: 0 };
     let searchSaveTimer = null;
     let userIdentityLoading = false;
-    const defaultKeep = 2;
     const ui = {
         query: '', replacement: '', scope: 'mes', searchTag: '', tagEnabled: false, regex: false, floor: '',
-        cleanupPreset: '', cleanupTags: [], cleanupInput: '', cleanupOptions: null,
-        cleanupKeep: defaultKeep, cleanupSwipes: false,
+        cleanupTags: [], cleanupInput: '', cleanupOptions: null, cleanupKeep: 2, cleanupSwipes: false,
         bookmarkEditing: false, bookmarkName: '', exportFilename: '',
         exportStart: '', exportEnd: '', exportTags: '', exportIncludeUser: false,
         exportShowName: true, exportShowFloor: false, exportClean: true,
@@ -121,45 +119,6 @@ export function createSearchExportModule(deps) {
         if (!flags.includes('g')) flags += 'g';
         try { return new RegExp(source, flags); }
         catch (error) { throw new Error(`正则语法错误：${error.message}`); }
-    }
-
-    function storeCleanupPresets(presets, selected) {
-        const settings = getSettings();
-        const previous = settings.cleanupPresets;
-        settings.cleanupPresets = presets;
-        if (!saveSettings()) {
-            settings.cleanupPresets = previous;
-            return;
-        }
-        ui.cleanupPreset = selected;
-        renderPanel();
-        notify(selected ? '已保存清理方案' : '已删除清理方案', 'success');
-    }
-
-    async function saveCleanupPreset() {
-        if (!validCleanupRange() || !prepareCleanupTags()) return;
-        const selected = ui.cleanupPreset;
-        const result = await requestDialog({
-            kind: 'prompt', title: '保存清理方案', value: selected, confirmLabel: '保存',
-            label: selected ? '名称不变则更新，换名另存' : '名称',
-        });
-        if (result == null) return;
-        const name = result.trim();
-        if (!name) return notify('请填写名称', 'warning');
-        const presets = getSettings().cleanupPresets.slice();
-        const index = presets.findIndex(item => item.name === name);
-        if (index >= 0 && name !== selected) return notify('该名称已存在，请换个名称或先选中它再更新', 'warning');
-        presets[index < 0 ? presets.length : index] = { name, tags: ui.cleanupTags, keep: ui.cleanupKeep, swipes: ui.cleanupSwipes };
-        storeCleanupPresets(presets, name);
-    }
-
-    async function deleteCleanupPreset() {
-        const name = ui.cleanupPreset;
-        if (!name || !await requestDialog({
-            title: '删除清理方案', message: `确定删除“${name}”吗？聊天内容不受影响。`,
-            confirmLabel: '删除', danger: true,
-        })) return;
-        storeCleanupPresets(getSettings().cleanupPresets.filter(item => item.name !== name), '');
     }
 
     function previewFor(text, start, length) {
@@ -1020,25 +979,24 @@ export function createSearchExportModule(deps) {
     }
 
     function renderCleanup(disabled) {
-        const selected = ui.cleanupPreset;
-        const options = getSettings().cleanupPresets.map(({ name }) =>
-            `<option${name === selected ? ' selected' : ''} value="${escapeHTML(name)}">${escapeHTML(name)}</option>`).join('');
-        return `<div class="ctb-param-row ctb-preset-row">
-            <select class="ctb-input" id="ctb-cleanup-preset" aria-label="清理方案"${disabled}><option value="">清理方案…</option>${options}</select>
-            <button type="button" class="ctb-text-action" data-action="save-cleanup-preset"${disabled}>保存方案</button>
-            ${selected ? `<button type="button" class="ctb-text-action ctb-remove-rule" data-action="delete-cleanup-preset"${disabled}>删除</button>` : ''}
-        </div>
-        <div class="ctb-param-row ctb-clean-scope">
-            <label>保留最近 <input id="ctb-clean-keep" class="ctb-input ctb-value" type="number" inputmode="numeric" min="0" step="1" aria-label="保留最近楼层数" value="${ui.cleanupKeep}"${disabled}> 层</label>
-            <label class="ctb-check"><input id="ctb-clean-swipes" type="checkbox"${ui.cleanupSwipes ? ' checked' : ''}${disabled}> 包含备用回复</label>
-        </div>
-        <div class="ctb-cleanup">
+        return `<div class="ctb-cleanup">
             <div class="ctb-chosen-tags">${renderChosenTags()}</div>
             <div class="ctb-inline ctb-clean-add">
                 <input id="ctb-clean-input" class="ctb-input ctb-value" aria-label="标签名" placeholder="输入标签名…" autocomplete="off" autocapitalize="off" spellcheck="false" value="${escapeHTML(ui.cleanupInput)}">
                 <button type="button" class="ctb-text-action" data-action="add-clean-tags"${disabled}>＋ 添加</button>
             </div>
         </div>${ui.cleanupOptions ? renderTagOptions(ui.cleanupOptions, ui.cleanupTags, 'cleanup') : ''}`;
+    }
+
+    function renderCleanupControls(disabled, saveButton) {
+        return `<div class="ctb-param-row ctb-clean-scope">
+            <label>保留最近 <input id="ctb-clean-keep" class="ctb-input ctb-value" type="number" inputmode="numeric" min="0" step="1" aria-label="保留最近楼层数" value="${ui.cleanupKeep}"${disabled}> 层</label>
+            <label class="ctb-check"><input id="ctb-clean-swipes" type="checkbox"${ui.cleanupSwipes ? ' checked' : ''}${disabled}> 包含备用回复</label>
+        </div>
+        <div class="ctb-inline">
+            <button type="button" class="ctb-button${saveButton ? '' : ' ctb-primary'}" data-action="preview-cleanup"${disabled}>预览清理</button>
+            ${saveButton}
+        </div>`;
     }
 
     function renderSearchTab() {
@@ -1052,6 +1010,7 @@ export function createSearchExportModule(deps) {
         const body = ui.scope === 'mes';
         const cleanup = ui.scope === 'cleanup';
         const disabled = searchSaveState.saving ? ' disabled' : '';
+        const saveButton = !cleanup || pendingCount ? `<button type="button" class="ctb-button ctb-save" data-action="save-search-changes"${pendingCount ? disabled : ' disabled'}>${searchSaveState.saving ? '正在保存…' : `保存修改${pendingCount ? ` (${pendingCount})` : ''}`}</button>` : '';
         return `
             <section class="ctb-section">
                 <div class="ctb-section-title">楼层跳转 & 书签 <span>当前最高 #${maxFloor()}</span></div>
@@ -1087,10 +1046,10 @@ export function createSearchExportModule(deps) {
                     <span class="ctb-result-counter">${currentResultIndex + 1} / ${results.length}</span>
                 </div>` : ''}
                 <div class="ctb-inline ctb-replace-row">
-                    ${cleanup ? `<button type="button" class="ctb-button ctb-primary" data-action="preview-cleanup"${disabled}>预览清理</button>` : `<input class="ctb-input" id="ctb-replacement" placeholder="替换为（可以留空）" value="${escapeHTML(ui.replacement)}"${disabled}>
+                    ${cleanup ? renderCleanupControls(disabled, saveButton) : `<input class="ctb-input" id="ctb-replacement" placeholder="替换为（可以留空）" value="${escapeHTML(ui.replacement)}"${disabled}>
                     <button type="button" class="ctb-button" data-action="replace-current"${disabled}>替换当前</button>
-                    <button type="button" class="ctb-button ctb-danger" data-action="replace-all"${disabled}>整体替换</button>`}
-                    ${!cleanup || pendingCount ? `<button type="button" class="ctb-button ctb-save" data-action="save-search-changes"${pendingCount ? disabled : ' disabled'}>${searchSaveState.saving ? '正在保存…' : `保存修改${pendingCount ? ` (${pendingCount})` : ''}`}</button>` : ''}
+                    <button type="button" class="ctb-button ctb-danger" data-action="replace-all"${disabled}>整体替换</button>
+                    ${saveButton}`}
                 </div>
                 ${searchSaveState.saving ? '<div class="ctb-save-progress"><span class="ctb-save-spinner"></span><span id="ctb-save-status">正在保存，请勿刷新页面。</span></div>'
                     : pendingCount && !cleanup ? `<div class="ctb-staged-note">已暂存 ${pendingCount} 条消息，关闭工具箱会丢弃未保存的修改。</div>` : ''}
@@ -1153,16 +1112,7 @@ export function createSearchExportModule(deps) {
 
     function handleChange(target) {
         const id = target?.id;
-        if (id === 'ctb-cleanup-preset') {
-            const preset = getSettings().cleanupPresets.find(item => item.name === target.value);
-            ui.cleanupPreset = preset?.name || '';
-            ui.cleanupTags = preset?.tags || [];
-            ui.cleanupKeep = Number.isSafeInteger(preset?.keep) && preset.keep >= 0 ? preset.keep : defaultKeep;
-            ui.cleanupSwipes = preset?.swipes === true;
-            ui.cleanupOptions = null;
-            ui.cleanupInput = '';
-            renderPanel();
-        } else if (id === 'ctb-clean-swipes') {
+        if (id === 'ctb-clean-swipes') {
             ui.cleanupSwipes = target.checked;
             ui.cleanupOptions = null;
             renderPanel();
@@ -1188,8 +1138,6 @@ export function createSearchExportModule(deps) {
     async function handleAction(action, data = {}) {
         if (searchSaveState.saving) return true;
         switch (action) {
-            case 'save-cleanup-preset': await saveCleanupPreset(); return true;
-            case 'delete-cleanup-preset': await deleteCleanupPreset(); return true;
             case 'add-clean-tags': if (prepareCleanupTags()) syncCleanupTags(); return true;
             case 'remove-clean-tag':
                 ui.cleanupTags = ui.cleanupTags.filter(tag => tag !== data.tag);
