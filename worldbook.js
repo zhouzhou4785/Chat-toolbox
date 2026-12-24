@@ -204,15 +204,16 @@ export function createWorldbookModule(deps) {
     }
 
     /* Worldbook manager: numeric UID and native send order. */
+    const AT_DEPTH = 4, OUTLET = 7;
     const WORLDBOOK_POSITIONS = Object.freeze([
         { value: 0, label: '角色定义前' },
         { value: 1, label: '角色定义后' },
         { value: 2, label: '作者注释前' },
         { value: 3, label: '作者注释后' },
-        { value: 4, label: '深度（Depth）' },
+        { value: AT_DEPTH, label: '深度（Depth）' },
         { value: 5, label: '示例消息前' },
         { value: 6, label: '示例消息后' },
-        { value: 7, label: '命名出口' },
+        { value: OUTLET, label: '命名出口' },
     ]);
 
     function worldbookInteger(value, fallback = 0) {
@@ -335,7 +336,7 @@ export function createWorldbookModule(deps) {
 
     function worldbookGroupKey(record) {
         const position = Number.isInteger(Number(record?.raw?.position)) ? Number(record.raw.position) : 1;
-        return position === 4 ? `position-${position}-depth-${Number(record?.raw?.depth ?? 4)}` : `position-${position}`;
+        return position === AT_DEPTH ? `position-${position}-depth-${Number(record?.raw?.depth ?? 4)}` : `position-${position}`;
     }
 
     function sortWorldbookRecords(records) {
@@ -346,7 +347,7 @@ export function createWorldbookModule(deps) {
             // At-depth entries are placed by chat depth first.  Larger depth
             // means an earlier position in the prompt history; Order only
             // controls entries sharing that same depth.
-            if (worldbookPosition(a.raw) === 4) {
+            if (worldbookPosition(a.raw) === AT_DEPTH) {
                 const depthCompare = worldbookDepth(b.raw) - worldbookDepth(a.raw);
                 if (depthCompare) return depthCompare;
             }
@@ -799,9 +800,15 @@ export function createWorldbookModule(deps) {
         if (normalizeComparableText(a.content) !== normalizeComparableText(b.content)) changes.push({ label: '正文' });
         add('启用', toggle(!a.disable), toggle(!b.disable));
         add('触发方式', a.constant ? '常驻蓝灯' : '关键词绿灯', b.constant ? '常驻蓝灯' : '关键词绿灯');
-        const position = raw => WORLDBOOK_POSITIONS[worldbookPosition(raw)].label;
-        add('位置', position(a), position(b));
-        add('深度', worldbookDepth(a), worldbookDepth(b));
+        const leftPosition = worldbookPosition(a), rightPosition = worldbookPosition(b);
+        add('位置', WORLDBOOK_POSITIONS[leftPosition].label, WORLDBOOK_POSITIONS[rightPosition].label);
+        if (leftPosition === AT_DEPTH || rightPosition === AT_DEPTH) {
+            add('深度', worldbookDepth(a), worldbookDepth(b));
+            field('消息角色', 'role', 'role', 0, value => ['system', 'user', 'assistant'][value] || String(value));
+        }
+        if (leftPosition === OUTLET || rightPosition === OUTLET) {
+            field('命名出口', 'outletName', 'outlet_name', '', value => value || '无');
+        }
         add('优先级', worldbookOrder(a), worldbookOrder(b));
 
         if (!a.constant || !b.constant) {
@@ -833,13 +840,11 @@ export function createWorldbookModule(deps) {
         const probability = raw => worldbookOriginalExtensionValue(raw, 'useProbability', 'useProbability', true)
             ? Number(worldbookOriginalExtensionValue(raw, 'probability', 'probability', 100)) + '%' : '关闭';
         add('触发概率', probability(a), probability(b));
-        field('消息角色', 'role', 'role', 0, value => ['system', 'user', 'assistant'][value] || String(value));
         field('粘性', 'sticky', 'sticky', 0, Number);
         field('冷却', 'cooldown', 'cooldown', 0, Number);
         field('延迟', 'delay', 'delay', 0, Number);
         field('自动化 ID', 'automationId', 'automation_id', '', value => value || '无');
         field('向量化', 'vectorized', 'vectorized', false, toggle);
-        field('命名出口', 'outletName', 'outlet_name', '', value => value || '无');
         addList('生成触发器', worldbookOriginalExtensionValue(a, 'triggers'), worldbookOriginalExtensionValue(b, 'triggers'), '全部');
         field('预算设置', 'ignoreBudget', 'ignore_budget', false, value => value ? '忽略预算' : '遵循预算');
         add('角色/标签过滤', a.characterFilter ? JSON.stringify(a.characterFilter) : '无', b.characterFilter ? JSON.stringify(b.characterFilter) : '无');
@@ -1045,7 +1050,7 @@ export function createWorldbookModule(deps) {
     function worldbookTemplateMessage(entry) {
         const position = worldbookPosition(entry?.raw);
         return {
-            role: position === 4 ? promptTemplateMessageRole(entry?.raw?.role) : 'system',
+            role: position === AT_DEPTH ? promptTemplateMessageRole(entry?.raw?.role) : 'system',
             content: String(entry?.content || '').trim(),
             templateData: { world_info: entry?.raw },
         };
@@ -1278,7 +1283,7 @@ export function createWorldbookModule(deps) {
         const prefix = comparing ? 'ctb-worldbook-compare-' : 'ctb-worldbook-';
         const position = Number(draft.position ?? 0);
         const positionOptions = WORLDBOOK_POSITIONS
-            .filter(item => comparing || item.value !== 7 || position === 7)
+            .filter(item => comparing || item.value !== OUTLET || position === OUTLET)
             .map(item => `<option value="${item.value}"${position === item.value ? ' selected' : ''}>${item.label}</option>`).join('');
         return `<details class="ctb-entry-settings">
             <summary>名称、关键词与递归${comparing ? '' : `<span data-worldbook-draft-status>${draftChanged() ? '当前条目有未暂存修改' : ''}</span>`}</summary>

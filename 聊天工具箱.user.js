@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.3.10
+// @version      1.3.11
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
@@ -9,13 +9,13 @@ import { bindTextComparison } from './compare-diff.js';
 import { createIfBranchModule } from './if-branch.js';
 import { createWorldbookModule } from './worldbook.js';
 import { createPresetTransferModule } from './preset-transfer.js';
-import { createSearchExportModule } from './search-export.js';
+import { activeSwipeIndex, createSearchExportModule, messageTextField } from './search-export.js';
 import { createPostEditModule } from './post-edit.js';
 
 (function () {
     'use strict';
 
-    const VERSION = '1.3.10';
+    const VERSION = '1.3.11';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
@@ -402,19 +402,18 @@ import { createPostEditModule } from './post-edit.js';
     }
 
     function messageText(message) {
-        return String(message?.mes ?? message?.message ?? '');
+        return String(message?.[messageTextField(message)] ?? '');
     }
 
-    function setMessageText(message, value) {
+    function setMessageText(message, value, syncDisplay = true) {
         if (!message || typeof message !== 'object') return;
         const previous = messageText(message);
-        if ('mes' in message || !('message' in message)) message.mes = value;
-        if ('message' in message) message.message = value;
-        if (typeof message.extra?.display_text === 'string' && message.extra.display_text === previous) {
+        message[messageTextField(message)] = value;
+        if (syncDisplay && typeof message.extra?.display_text === 'string' && message.extra.display_text === previous) {
             message.extra.display_text = value;
         }
-        const swipeId = Number(message.swipe_id);
-        if (Array.isArray(message.swipes) && Number.isInteger(swipeId) && swipeId >= 0 && swipeId < message.swipes.length) {
+        const swipeId = activeSwipeIndex(message);
+        if (Array.isArray(message.swipes) && swipeId >= 0 && swipeId < message.swipes.length) {
             message.swipes[swipeId] = value;
         }
     }

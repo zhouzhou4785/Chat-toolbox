@@ -1,4 +1,15 @@
-import { messageTagName, pairedTags, searchRanges, readingText } from './message-tags.js';
+import { messageTagName, pairedTags, searchRanges, readingText, removeTagBlocks } from './message-tags.js';
+
+export function messageTextField(message) {
+    return message?.mes == null && typeof message?.message === 'string' ? 'message' : 'mes';
+}
+
+// 只接受非负整数及其十进制字符串，空值不能被当作第 0 条。
+export function activeSwipeIndex(message) {
+    const value = message.swipe_id;
+    const index = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+    return Number.isSafeInteger(index) && index >= 0 ? index : -1;
+}
 
 export function createSearchExportModule(deps) {
     const {
@@ -23,9 +34,11 @@ export function createSearchExportModule(deps) {
     let searchSaveState = { saving: false, phase: '', startedAt: 0 };
     let searchSaveTimer = null;
     let userIdentityLoading = false;
+    const defaultKeep = 2;
     const ui = {
         query: '', replacement: '', scope: 'mes', searchTag: '', tagEnabled: false, regex: false, floor: '',
         cleanupPreset: '', cleanupTags: [], cleanupInput: '', cleanupOptions: null,
+        cleanupKeep: defaultKeep, cleanupSwipes: false,
         bookmarkEditing: false, bookmarkName: '', exportFilename: '',
         exportStart: '', exportEnd: '', exportTags: '', exportIncludeUser: false,
         exportShowName: true, exportShowFloor: false, exportClean: true,
@@ -43,9 +56,10 @@ export function createSearchExportModule(deps) {
         };
     }
 
-    function* iterateRows() {
+    function* iterateRows(skipLast = 0) {
         const chat = getChat();
-        for (let rawIndex = 0; rawIndex < chat.length; rawIndex += 1) {
+        const end = chat.length - skipLast;
+        for (let rawIndex = 0; rawIndex < end; rawIndex += 1) {
             yield chatRow(chat[rawIndex], rawIndex);
         }
     }
@@ -66,9 +80,11 @@ export function createSearchExportModule(deps) {
     }
 
     // mes 和当前 swipe 是同一份正文；数字字段只表示未选中的回复。
-    function* textFields(row) {
+    function* textFields(row, includeSwipes = true) {
         yield 'mes';
-        const { swipes, swipe_id: selected } = row.raw;
+        if (!includeSwipes) return;
+        const { swipes } = row.raw;
+        const selected = activeSwipeIndex(row.raw);
         if (Array.isArray(swipes)) {
             for (let i = 0; i < swipes.length; i++) {
                 if (i !== selected && typeof swipes[i] === 'string') yield i;
@@ -82,14 +98,12 @@ export function createSearchExportModule(deps) {
     }
 
     function* searchFields(row) {
-        if (ui.scope !== 'json') {
-            yield { field: 'mes', value: fieldValue(row, 'mes') };
-            return;
-        }
-        for (const field of textFields(row)) yield { field, value: fieldValue(row, field) };
+        const json = ui.scope === 'json';
+        for (const field of textFields(row, json)) yield { field, value: fieldValue(row, field) };
+        if (!json) return;
         // 只读部分不能与正文拼接后再替换。
         const metadata = { ...row.raw };
-        delete metadata.mes;
+        delete metadata[messageTextField(row.raw)];
         delete metadata.swipes;
         yield { field: null, value: JSON.stringify(metadata) };
     }
@@ -123,7 +137,7 @@ export function createSearchExportModule(deps) {
     }
 
     async function saveCleanupPreset() {
-        if (!prepareCleanupTags()) return;
+        if (!validCleanupRange() || !prepareCleanupTags()) return;
         const selected = ui.cleanupPreset;
         const result = await requestDialog({
             kind: 'prompt', title: '保存清理方案', value: selected, confirmLabel: '保存',
@@ -135,7 +149,7 @@ export function createSearchExportModule(deps) {
         const presets = getSettings().cleanupPresets.slice();
         const index = presets.findIndex(item => item.name === name);
         if (index >= 0 && name !== selected) return notify('该名称已存在，请换个名称或先选中它再更新', 'warning');
-        presets[index < 0 ? presets.length : index] = { name, tags: ui.cleanupTags };
+        presets[index < 0 ? presets.length : index] = { name, tags: ui.cleanupTags, keep: ui.cleanupKeep, swipes: ui.cleanupSwipes };
         storeCleanupPresets(presets, name);
     }
 
@@ -225,7 +239,7 @@ export function createSearchExportModule(deps) {
                         for (const match of segment.matchAll(field === null ? metaPattern : regex)) {
                             found.push({
                                 rawIndex: row.rawIndex, id: row.id, name: row.name, field,
-                                message: row.raw, swipeId: row.raw.swipe_id,
+                                message: row.raw, swipeId: activeSwipeIndex(row.raw),
                                 scanned: value, lo, hi, start: lo + match.index, match: match[0],
                                 occurrence: ++occurrence,
                             });
@@ -350,21 +364,20 @@ export function createSearchExportModule(deps) {
         return field === 'force_avatar' ? message.force_avatar : field === 'name' ? String(message.name ?? '') : messageText(message);
     }
 
-    function guardJsonEdit(entry, message) {
-        entry.jsonText = true;
+    function guardReply(entry, message) {
+        const id = activeSwipeIndex(message);
         entry.message = message;
-        entry.swipeId = message.swipe_id;
-        entry.swipeCount = message.swipes?.length;
+        entry.reply = { id, count: message.swipes?.length, slot: entry.field === 'mes' ? id : entry.field };
         validateReply(entry);
     }
 
     function replyMatches(entry, message) {
-        if (!entry.jsonText) return true;
+        if (!entry.reply) return true;
         const { swipes } = message;
-        if (typeof message.mes !== 'string' || entry.swipeId !== message.swipe_id || entry.swipeCount !== swipes?.length) return false;
-        if (swipes == null) return true;
-        return Array.isArray(swipes) && (!swipes.length ||
-            (Number.isInteger(entry.swipeId) && swipes[entry.swipeId] === message.mes));
+        const { id, count } = entry.reply;
+        const text = message[messageTextField(message)];
+        if (typeof text !== 'string' || id !== activeSwipeIndex(message) || count !== swipes?.length) return false;
+        return swipes == null || (Array.isArray(swipes) && (!count || (id >= 0 && swipes[id] === text)));
     }
 
     function matchesSavedField(message, entry) {
@@ -405,23 +418,23 @@ export function createSearchExportModule(deps) {
     }
 
     function writeChatField(entry, value) {
-        const { message, field } = entry;
-        if (entry.jsonText) {
-            const slot = field === 'mes' ? entry.swipeId : field;
-            if (entry.swipeCount) message.swipes[slot] = value;
-            if (!entry.swipeCount || slot === message.swipe_id) message.mes = value;
-        } else if (field === 'mes') setMessageText(message, value);
-        else if (value === undefined) delete message[field];
+        const { message, field, reply } = entry;
+        if (reply?.count && reply.slot !== activeSwipeIndex(message)) {
+            message.swipes[reply.slot] = value;
+        } else if (field === 'mes' || reply) {
+            // 撤销时也只更新原本就是正文镜像的显示文本，保留独立翻译。
+            entry.syncDisplay ??= message.extra?.display_text === messageText(message);
+            setMessageText(message, value, entry.syncDisplay);
+        } else if (value === undefined) delete message[field];
         else message[field] = value;
     }
 
     function revertChatWrites(entries, from, to) {
         for (const entry of entries) {
-            const { message, field } = entry;
-            if (entry.jsonText && entry.swipeCount) {
-                const slot = field === 'mes' ? entry.swipeId : field;
-                if (message.swipes?.[slot] !== entry[from]) continue;
-                if (message.swipe_id === slot && message.mes !== entry[from]) continue;
+            const { message, field, reply } = entry;
+            if (reply?.count) {
+                if (message.swipes?.[reply.slot] !== entry[from]) continue;
+                if (activeSwipeIndex(message) === reply.slot && messageText(message) !== entry[from]) continue;
             } else if (actualFieldValue(message, field) !== entry[from]) continue;
             writeChatField(entry, entry[to]);
         }
@@ -491,18 +504,29 @@ export function createSearchExportModule(deps) {
         if (!result) return notify('请先查找并选择一个结果', 'warning');
         if (result.field === null) return notify('此字段只读，仅可替换正文和回复版本', 'info');
         const message = getChat()[result.rawIndex];
-        if (message !== result.message || message.swipe_id !== result.swipeId) return notify('楼层或回复版本已变化，请重新查找', 'warning');
+        if (message !== result.message || activeSwipeIndex(message) !== result.swipeId) return notify('楼层或回复版本已变化，请重新查找', 'warning');
         try {
             const before = fieldValue(chatRow(message, result.rawIndex), result.field);
             const next = resultReplacement(result, before);
             if (next === before) return notify('替换后内容没有变化', 'info');
             const entry = { rawIndex: result.rawIndex, field: result.field, before, after: next };
-            if (ui.scope === 'json') guardJsonEdit(entry, message);
+            if (ui.scope === 'json') guardReply(entry, message);
             if (!stageEntries([entry], `替换楼层 #${result.id}`)) return;
             executeSearch({ replaced: result, silent: true });
             notify(`已暂存并定位到下一处；聊天界面尚未改动，当前 ${messageCount(dirtyChanges.values())} 条待保存`, 'success');
         } catch (error) {
             notify(error.message, 'error');
+        }
+    }
+
+    function validateChanges(changes) {
+        const chat = getChat();
+        for (const entry of changes) {
+            const { message, rawIndex, field, before } = entry;
+            validateReply(entry);
+            if (chat[rawIndex] !== message || fieldValue(chatRow(message, rawIndex), field) !== before) {
+                throw new Error(`楼层 #${messageId(message, rawIndex)} 已变化，请重新查找`);
+            }
         }
     }
 
@@ -517,7 +541,7 @@ export function createSearchExportModule(deps) {
             for (const hit of results) {
                 if (hit.field === null) continue;
                 const message = source[hit.rawIndex];
-                if (message !== hit.message || message.swipe_id !== hit.swipeId ||
+                if (message !== hit.message || activeSwipeIndex(message) !== hit.swipeId ||
                     fieldValue(chatRow(message, hit.rawIndex), hit.field) !== hit.scanned) {
                     throw new Error(`楼层 #${hit.id} 已变化，请重新查找`);
                 }
@@ -529,7 +553,7 @@ export function createSearchExportModule(deps) {
                     const after = before.replace(pattern, replacement);
                     if (before === after) continue;
                     const entry = { rawIndex: row.rawIndex, field, before, after };
-                    guardJsonEdit(entry, row.raw);
+                    guardReply(entry, row.raw);
                     changes.push(entry);
                     for (const _ of before.matchAll(pattern)) count++;
                 }
@@ -540,14 +564,7 @@ export function createSearchExportModule(deps) {
                 message: `将替换 ${messageCount(changes)} 层、${count} 处匹配，包含备用回复。其他字段不变。\n点击“保存修改”才写入聊天。`,
             });
             if (!confirmed || key !== searchKey()) return;
-            const chat = getChat();
-            for (const entry of changes) {
-                const { message, rawIndex, field, before } = entry;
-                validateReply(entry);
-                if (chat[rawIndex] !== message || fieldValue(chatRow(message, rawIndex), field) !== before) {
-                    throw new Error(`楼层 #${messageId(message, rawIndex)} 已变化，请重新查找`);
-                }
-            }
+            validateChanges(changes);
         } catch (error) {
             return notify(error.message, 'error');
         }
@@ -705,13 +722,27 @@ export function createSearchExportModule(deps) {
         return parts.join('\n\n');
     }
 
-    function collectPairedTagOptions(staged = false) {
+    function validCleanupRange() {
+        if (Number.isSafeInteger(ui.cleanupKeep) && ui.cleanupKeep >= 0) return true;
+        notify('保留层数请填写 0 或正整数', 'warning');
+        return false;
+    }
+
+    function* cleanupFields() {
+        for (const row of iterateRows(ui.cleanupKeep)) {
+            for (const field of textFields(row, ui.cleanupSwipes)) {
+                yield { row, field, text: fieldValue(row, field) };
+            }
+        }
+    }
+
+    function collectPairedTagOptions(cleanup = false) {
         const ignored = new Set(['a', 'b', 'blockquote', 'body', 'code', 'details', 'div', 'em', 'head', 'html', 'i', 'li', 'ol', 'p', 'pre', 'script', 'small', 'span', 'strong', 'style', 'summary', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul']);
         const map = new Map();
-        for (const row of iterateRows()) {
-            for (const { name } of pairedTags(staged ? fieldValue(row, 'mes') : row.text)) {
+        for (const { text } of cleanup ? cleanupFields() : iterateRows()) {
+            for (const { name } of pairedTags(text)) {
                 const key = name.toLowerCase();
-                if (!staged && ignored.has(key)) continue;
+                if (!cleanup && ignored.has(key)) continue;
                 const item = map.get(key) || { name, count: 0 };
                 item.count++;
                 map.set(key, item);
@@ -754,40 +785,37 @@ export function createSearchExportModule(deps) {
     }
 
     async function previewCleanup() {
-        if (!prepareCleanupTags()) return;
+        if (!validCleanupRange() || !prepareCleanupTags()) return;
         const key = chatKey();
+        const length = getChat().length;
         const names = tagSet(ui.cleanupTags);
         const changes = [];
         let count = 0;
-        for (const row of iterateRows()) {
-            const before = fieldValue(row, 'mes');
-            let cursor = 0, after = '';
-            for (const { start, end } of pairedTags(before, names, true)) {
-                if (start < cursor && end > cursor) {
-                    renderPanel();
-                    return notify(`第 ${row.id} 层的标签交叉闭合，请核对后再清理`, 'warning');
-                }
-                if (start < cursor) continue;
-                after += before.slice(cursor, start);
-                cursor = end;
-                count++;
+        try {
+            for (const { row, field, text: before } of cleanupFields()) {
+                const result = removeTagBlocks(before, names);
+                if (!result.count) continue;
+                const entry = { rawIndex: row.rawIndex, field, before, after: result.text };
+                guardReply(entry, row.raw);
+                changes.push(entry);
+                count += result.count;
             }
-            if (cursor) changes.push({ rawIndex: row.rawIndex, message: row.raw, field: 'mes', before, after: after + before.slice(cursor) });
-        }
-        if (!changes.length) {
+            if (!count) {
+                renderPanel();
+                return notify('清理范围内未找到选中的成对标签', 'info');
+            }
+            const scope = ui.cleanupSwipes ? '含备用回复' : '仅当前回复';
+            const ok = await requestDialog({
+                title: '预览清理',
+                message: `本次将清理 ${messageCount(changes)} 层、${count} 处（${scope}）。\n移除标签及其内容：${ui.cleanupTags.join('、')}\n点击「保存修改」才会写入聊天。`,
+                confirmLabel: '暂存清理', danger: true,
+            });
+            if (!ok) return;
+            if (key !== chatKey() || length !== getChat().length) throw new Error('聊天内容已变化，请重新预览');
+            validateChanges(changes);
+        } catch (error) {
             renderPanel();
-            return notify('没有找到选中的成对标签', 'info');
-        }
-        const ok = await requestDialog({
-            title: '预览清理',
-            message: '本次将清理 ' + changes.length + ' 层、' + count + ' 处。将移除标签及其全部内容：\n' + ui.cleanupTags.join('、') + '\n点击「保存修改」才会写入聊天。',
-            confirmLabel: '暂存清理', danger: true,
-        });
-        if (!ok) return;
-        const chat = getChat();
-        if (key !== chatKey() || changes.some(({ rawIndex, message, before }) =>
-            chat[rawIndex] !== message || fieldValue(chatRow(message, rawIndex), 'mes') !== before)) {
-            return notify('聊天内容已变化，请重新预览', 'warning');
+            return notify(error.message, 'warning');
         }
         if (!stageEntries(changes, '清理标签 ' + count + ' 处')) return;
         ui.cleanupOptions = null;
@@ -1000,10 +1028,16 @@ export function createSearchExportModule(deps) {
             <button type="button" class="ctb-text-action" data-action="save-cleanup-preset"${disabled}>保存方案</button>
             ${selected ? `<button type="button" class="ctb-text-action ctb-remove-rule" data-action="delete-cleanup-preset"${disabled}>删除</button>` : ''}
         </div>
+        <div class="ctb-param-row ctb-clean-scope">
+            <label>保留最近 <input id="ctb-clean-keep" class="ctb-input ctb-value" type="number" inputmode="numeric" min="0" step="1" aria-label="保留最近楼层数" value="${ui.cleanupKeep}"${disabled}> 层</label>
+            <label class="ctb-check"><input id="ctb-clean-swipes" type="checkbox"${ui.cleanupSwipes ? ' checked' : ''}${disabled}> 包含备用回复</label>
+        </div>
         <div class="ctb-cleanup">
             <div class="ctb-chosen-tags">${renderChosenTags()}</div>
-            <input id="ctb-clean-input" class="ctb-input ctb-value" aria-label="标签名" placeholder="输入标签名…" autocomplete="off" autocapitalize="off" spellcheck="false" value="${escapeHTML(ui.cleanupInput)}">
-            <button type="button" class="ctb-text-action" data-action="add-clean-tags"${disabled}>＋ 添加</button>
+            <div class="ctb-inline ctb-clean-add">
+                <input id="ctb-clean-input" class="ctb-input ctb-value" aria-label="标签名" placeholder="输入标签名…" autocomplete="off" autocapitalize="off" spellcheck="false" value="${escapeHTML(ui.cleanupInput)}">
+                <button type="button" class="ctb-text-action" data-action="add-clean-tags"${disabled}>＋ 添加</button>
+            </div>
         </div>${ui.cleanupOptions ? renderTagOptions(ui.cleanupOptions, ui.cleanupTags, 'cleanup') : ''}`;
     }
 
@@ -1095,6 +1129,16 @@ export function createSearchExportModule(deps) {
         const id = target?.id;
         if (id === 'ctb-query') ui.query = target.value;
         else if (id === 'ctb-clean-input') ui.cleanupInput = target.value;
+        else if (id === 'ctb-clean-keep') {
+            ui.cleanupKeep = target.value === '' ? '' : Number(target.value);
+            if (ui.cleanupOptions) {
+                ui.cleanupOptions = null;
+                getRoot().querySelector('.ctb-cleanup + .ctb-export-tag-options')?.remove();
+                const scan = getRoot().querySelector('[data-action="scan-clean-tags"]');
+                scan.textContent = '扫描标签';
+                scan.setAttribute('aria-expanded', 'false');
+            }
+        }
         else if (id === 'ctb-search-tag') ui.searchTag = target.value;
         else if (id === 'ctb-replacement') ui.replacement = target.value;
         else if (id === 'ctb-floor') ui.floor = target.value;
@@ -1113,7 +1157,14 @@ export function createSearchExportModule(deps) {
             const preset = getSettings().cleanupPresets.find(item => item.name === target.value);
             ui.cleanupPreset = preset?.name || '';
             ui.cleanupTags = preset?.tags || [];
+            ui.cleanupKeep = Number.isSafeInteger(preset?.keep) && preset.keep >= 0 ? preset.keep : defaultKeep;
+            ui.cleanupSwipes = preset?.swipes === true;
+            ui.cleanupOptions = null;
             ui.cleanupInput = '';
+            renderPanel();
+        } else if (id === 'ctb-clean-swipes') {
+            ui.cleanupSwipes = target.checked;
+            ui.cleanupOptions = null;
             renderPanel();
         } else if (target?.dataset?.cleanupTag !== undefined) {
             const name = target.dataset.cleanupTag;
@@ -1145,6 +1196,7 @@ export function createSearchExportModule(deps) {
                 syncCleanupTags();
                 return true;
             case 'scan-clean-tags':
+                if (!ui.cleanupOptions && !validCleanupRange()) return true;
                 ui.cleanupOptions = ui.cleanupOptions ? null : collectPairedTagOptions(true);
                 renderPanel();
                 return true;
